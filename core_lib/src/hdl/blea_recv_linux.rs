@@ -3,14 +3,15 @@
 //! Advertises a connectable GATT service under UUID 0xFEF3 (Copresence) carrying the
 //! Nearby Connections advertisement header in its service data, and serves the full
 //! advertisement (with device name and endpoint ID) over characteristic slot 0.
-//! Also hosts the uWeave socket characteristics for BLE transfer and bandwidth upgrade.
+//! Also hosts the uWeave socket characteristics for BLE transfer and bandwidth upgrade,
+//! and offers an L2CAP channel beside them (`blea_l2cap`) for phones that prefer one.
 
 use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bluer::{
-    adv::Advertisement,
+    adv::{Advertisement, AdvertisementHandle, SecondaryChannel},
     gatt::local::{
         Application, Characteristic, CharacteristicNotify, CharacteristicNotifyMethod,
         CharacteristicRead, CharacteristicWrite, CharacteristicWriteMethod, Service,
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::{uuid, Uuid};
 
 use super::ble_receiver;
+use super::blea_l2cap::{L2capListener, L2capReceiver};
 use super::Visibility;
 use crate::channel::ChannelMessage;
 
@@ -91,14 +93,61 @@ impl BleReceiverAdvertiser {
             adapter.address().await?
         );
 
+        // An L2CAP channel for the session, beside the GATT socket. Both the
+        // header and the full advertisement name it, and a phone that would
+        // rather not use it, or cannot, still has the characteristics below.
+        //
+        // Only where the full advertisement can be broadcast as well, which
+        // takes extended advertising and room for it: `build_advertisement_header`
+        // says why a channel offered without that is worse than none.
+        let with_channel = |psm| {
+            ble_receiver::build_full_receiver_advertisement(
+                &self.endpoint_id,
+                self.device_type,
+                &self.name,
+                psm,
+            )
+        };
+        let l2cap = match L2capListener::bind().await {
+            Ok(listener) => {
+                let broadcast = with_channel(Some(listener.psm()));
+                if can_broadcast(&adapter, broadcast.len()).await {
+                    info!(
+                        "{INNER_NAME}: taking L2CAP connections on channel {:#06x}",
+                        listener.psm()
+                    );
+                    Some(listener)
+                } else {
+                    info!(
+                        "{INNER_NAME}: no room to broadcast a {} B advertisement, so no L2CAP \
+                         channel is offered; GATT socket only",
+                        broadcast.len()
+                    );
+                    None
+                }
+            }
+            Err(e) => {
+                warn!("{INNER_NAME}: no L2CAP channel to offer, GATT socket only: {e:#}");
+                None
+            }
+        };
+        let psm = l2cap.as_ref().map(L2capListener::psm);
+
         // The full form is served over GATT; the 17-byte header that points the
         // phone at it goes in the advertisement packet's service data.
-        let full_advertisement = ble_receiver::build_full_receiver_advertisement(
-            &self.endpoint_id,
-            self.device_type,
-            &self.name,
-        );
-        let header = ble_receiver::build_advertisement_header(&full_advertisement);
+        //
+        // Both exist without the channel as well. That pair is all there is
+        // when no channel is offered, and what goes out when BlueZ refuses the
+        // broadcast a channel needs - see `advertise_all`.
+        let plain_advertisement = with_channel(None);
+        let plain_header = ble_receiver::build_advertisement_header(&plain_advertisement, None);
+        let full_advertisement = match psm {
+            Some(psm) => with_channel(Some(psm)),
+            None => plain_advertisement.clone(),
+        };
+        // What slot 0 answers with: whichever form the header on the air
+        // points at, which `advertise_all` decides each time it advertises.
+        let served = Arc::new(Mutex::new(full_advertisement.clone()));
 
         // Channels and state shared with GATT handlers
         let inbound_slot: Arc<Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>> =
@@ -172,9 +221,9 @@ impl BleReceiverAdvertiser {
                         read: Some(CharacteristicRead {
                             read: true,
                             fun: Box::new({
-                                let adv = full_advertisement.clone();
+                                let served = served.clone();
                                 move |req| {
-                                    let adv = adv.clone();
+                                    let adv = served.lock().map(|a| a.clone()).unwrap_or_default();
                                     async move {
                                         let offset = req.offset as usize;
                                         let slice_len = if offset >= adv.len() { 0 } else { adv.len() - offset };
@@ -306,25 +355,7 @@ impl BleReceiverAdvertiser {
                                         let is_request = buf[0] & 0x80 != 0 && buf[0] & 0x0f == 0;
                                         let mut started: Option<u64> = None;
                                         let allowed = if is_request {
-                                            let owner = active
-                                                .lock()
-                                                .ok()
-                                                .and_then(|a| a.device().map(str::to_string));
-                                            // An owner that is no longer connected has
-                                            // lost its link; its session only hasn't
-                                            // noticed yet.
-                                            let owner_connected = match owner
-                                                .and_then(|o| o.parse::<bluer::Address>().ok())
-                                            {
-                                                Some(address) => match adapter.device(address) {
-                                                    Ok(d) => d.is_connected().await.unwrap_or(false),
-                                                    Err(_) => false,
-                                                },
-                                                None => false,
-                                            };
-                                            if let Ok(mut a) = active.lock() {
-                                                started = a.start(&device, owner_connected);
-                                            }
+                                            started = claim_session(&active, &adapter, &device).await;
                                             started.is_some()
                                         } else {
                                             active.lock().is_ok_and(|a| a.owns(&device))
@@ -464,6 +495,22 @@ impl BleReceiverAdvertiser {
         let app_handle = adapter.serve_gatt_application(app).await?;
         info!("{INNER_NAME}: GATT application registered successfully");
 
+        // Signalled for every L2CAP channel a phone opens to us; the loop at
+        // the end of this function says what for.
+        let l2cap_connected = Arc::new(tokio::sync::Notify::new());
+
+        // Ends with `ctk`, which closes the channel to new connections.
+        if let Some(listener) = l2cap {
+            let receiver = L2capReceiver {
+                advertisement: full_advertisement.clone().into(),
+                active: active.clone(),
+                adapter: adapter.clone(),
+                sender: self.sender.clone(),
+                connected: l2cap_connected.clone(),
+            };
+            tokio::spawn(listener.serve(receiver, ctk.clone()));
+        }
+
         // --- Advertise connectable 0xFEF3 service ---
         // A legacy BLE advertising packet is capped at 31 bytes total: Flags
         // (3 B) + the 0xFEF3 Service UUID (4 B) + the header as 0xFEF3 service
@@ -473,7 +520,7 @@ impl BleReceiverAdvertiser {
         // NearbySharing advertisement to read; with the bare UUID alone the
         // phone almost never connects. It then reads the full advertisement
         // (name + endpoint) over GATT slot 0.
-        let mut le_advertisement = Advertisement {
+        let header_only = |header: Vec<u8>| Advertisement {
             advertisement_type: bluer::adv::Type::Peripheral,
             service_uuids: vec![COPRESENCE_SERVICE_UUID].into_iter().collect(),
             service_data: [(COPRESENCE_SERVICE_UUID, header)].into_iter().collect(),
@@ -482,15 +529,40 @@ impl BleReceiverAdvertiser {
             max_interval: Some(ADV_MAX_INTERVAL),
             ..Default::default()
         };
+        // With a channel on offer the full advertisement goes on the air too,
+        // in a second, extended advertisement, as a phone's own does. A phone
+        // that sees it needs no connection to list us, and goes on listing us.
+        let mut offer = Offer {
+            with_channel: psm.map(|psm| ChannelOffer {
+                broadcast: Advertisement {
+                    advertisement_type: bluer::adv::Type::Peripheral,
+                    service_data: [(COPRESENCE_SERVICE_UUID, full_advertisement.clone())]
+                        .into_iter()
+                        .collect(),
+                    discoverable: Some(true),
+                    secondary_channel: Some(SecondaryChannel::OneM),
+                    min_interval: Some(ADV_MIN_INTERVAL),
+                    max_interval: Some(ADV_MAX_INTERVAL),
+                    ..Default::default()
+                },
+                header: header_only(ble_receiver::build_advertisement_header(
+                    &full_advertisement,
+                    Some(psm),
+                )),
+                advertisement: full_advertisement.clone(),
+            }),
+            plain_header: header_only(plain_header),
+            plain_advertisement,
+        };
         // Hidden means hidden on BLE too, not only on mDNS. The GATT
         // application stays registered either way; it costs no airtime.
-        let mut adv_handle = if *self.visibility.borrow() == Visibility::Invisible {
+        let mut on_air = if *self.visibility.borrow() == Visibility::Invisible {
             info!("{INNER_NAME}: hidden, not advertising until visible");
-            None
+            Vec::new()
         } else {
-            let h = advertise(&adapter, &mut le_advertisement).await?;
+            let handles = advertise_all(&adapter, &mut offer, &served).await?;
             info!("{INNER_NAME}: legacy connectable GATT service advertising started under 0xFEF3");
-            Some(h)
+            handles
         };
 
         // --- Supervisor: spawn a fresh Nearby session for each Weave connection ---
@@ -520,43 +592,10 @@ impl BleReceiverAdvertiser {
                 *session_down_slot.lock().unwrap() = Some(down_tx);
 
                 let msg_sender = session_sender.clone();
-                let ui_sender = session_sender.clone();
 
                 // 1. Spawn InboundRequest worker
                 tokio::spawn(async move {
-                    let _pause = crate::hdl::DiscoveryPause::new();
-                    let mut request =
-                        super::InboundRequest::new(theirs, "ble".to_string(), msg_sender);
-                    request.set_upgrade_sink(upgrade_tx, switch_tx);
-
-                    loop {
-                        match request.handle().await {
-                            Ok(()) => {}
-                            Err(e) => {
-                                match e.downcast_ref() {
-                                    Some(crate::errors::AppError::NotAnError) => {
-                                        info!("{INNER_NAME}: BLE session closed normally");
-                                    }
-                                    _ => {
-                                        warn!(
-                                            "{INNER_NAME}: BLE InboundRequest ended in state {:?}: {e}",
-                                            request.state.state
-                                        );
-                                        if request.state.state != crate::hdl::State::Finished {
-                                            let _ = ui_sender.send(ChannelMessage {
-                                                id: "ble".to_string(),
-                                                direction:
-                                                    crate::channel::ChannelDirection::LibToFront,
-                                                state: Some(crate::hdl::State::Disconnected),
-                                                ..Default::default()
-                                            });
-                                        }
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                    }
+                    run_inbound_session(theirs, msg_sender, upgrade_tx, switch_tx).await;
                     // Free the server for the next device, unless a newer
                     // session already took it.
                     if let Ok(mut active) = end_active.lock() {
@@ -622,7 +661,7 @@ impl BleReceiverAdvertiser {
                             }
                             Some(_) = switch_rx.recv() => {
                                 match upgraded.take() {
-                                    Some(mut sock) => {
+                                    Some(sock) => {
                                         // Flush remaining bytes from the duplex.
                                         // InboundRequest writes SAFE_TO_CLOSE before it
                                         // signals the switch, so they are already there:
@@ -670,37 +709,7 @@ impl BleReceiverAdvertiser {
                                             );
                                         }
 
-                                        info!("{INNER_NAME}: prior channel released, switching to upgraded socket");
-
-                                        let mut first = [0u8; 8192];
-                                        let n = match tokio::time::timeout(Duration::from_secs(45), sock.read(&mut first)).await {
-                                            Ok(Ok(0)) => {
-                                                warn!("{INNER_NAME}: peer closed upgraded socket without sending");
-                                                break;
-                                            }
-                                            Ok(Ok(n)) => n,
-                                            Ok(Err(e)) => {
-                                                warn!("{INNER_NAME}: upgraded socket failed: {e}");
-                                                break;
-                                            }
-                                            Err(_) => {
-                                                warn!("{INNER_NAME}: nothing on upgraded socket within 45s");
-                                                break;
-                                            }
-                                        };
-                                        if ours.write_all(&first[..n]).await.is_err() {
-                                            break;
-                                        }
-
-                                        match tokio::io::copy_bidirectional(&mut sock, &mut ours).await {
-                                            Ok((from_phone, to_phone)) => {
-                                                info!("{INNER_NAME}: upgraded socket closed ({from_phone} B in, {to_phone} B out)");
-                                            }
-                                            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {
-                                                info!("{INNER_NAME}: phone closed upgraded socket ({e})");
-                                            }
-                                            Err(e) => warn!("{INNER_NAME}: upgraded socket copy error: {e}"),
-                                        }
+                                        splice_upgraded(sock, &mut ours).await;
                                         break;
                                     }
                                     None => warn!("{INNER_NAME}: asked to switch but no upgraded socket arrived"),
@@ -731,17 +740,17 @@ impl BleReceiverAdvertiser {
             if sending || hidden {
                 // Dropping the advertisement does not disconnect a phone
                 // already on the GATT server, so hiding mid-transfer is safe.
-                if adv_handle.take().is_some() {
+                if !std::mem::take(&mut on_air).is_empty() {
                     if sending {
                         info!("{INNER_NAME}: outbound BLE send in progress, pausing advertisement");
                     } else {
                         info!("{INNER_NAME}: hidden, pausing advertisement");
                     }
                 }
-            } else if adv_handle.is_none() && !resume_failed {
-                match advertise(&adapter, &mut le_advertisement).await {
-                    Ok(h) => {
-                        adv_handle = Some(h);
+            } else if on_air.is_empty() && !resume_failed {
+                match advertise_all(&adapter, &mut offer, &served).await {
+                    Ok(handles) => {
+                        on_air = handles;
                         info!("{INNER_NAME}: resumed advertisement");
                     }
                     Err(e) => {
@@ -754,12 +763,24 @@ impl BleReceiverAdvertiser {
             tokio::select! {
                 _ = ctk.cancelled() => {
                     info!("{INNER_NAME}: cancelled, stopping BLE receiver advertiser");
-                    drop(adv_handle);
+                    drop(on_air);
                     drop(app_handle);
                     break;
                 }
                 Ok(()) = visibility.changed() => resume_failed = false,
                 Ok(()) = sends.changed() => resume_failed = false,
+                // A connection ends a connectable advertisement, and the
+                // kernel starts it again only when that link drops. A phone
+                // that reads our advertisement over L2CAP keeps its link, so
+                // we stayed off the air and it dropped us from its list
+                // sixteen seconds after finding us. Registering the
+                // advertisement afresh puts it back on the air beside the
+                // link; the top of the loop does that.
+                _ = l2cap_connected.notified() => {
+                    if !std::mem::take(&mut on_air).is_empty() {
+                        debug!("{INNER_NAME}: a phone connected, advertising again");
+                    }
+                }
                 _ = super::ble::bluetooth_turned_on(&session), if resume_failed => {
                     resume_failed = false;
                 }
@@ -768,6 +789,199 @@ impl BleReceiverAdvertiser {
 
         Ok(())
     }
+}
+
+/// Start a session for `device` if it may have one, returning the session's
+/// generation. One at a time, whichever of the GATT socket and the L2CAP
+/// channel it arrives on; see `ActivePeer`.
+pub(super) async fn claim_session(
+    active: &Mutex<ble_receiver::ActivePeer>,
+    adapter: &bluer::Adapter,
+    device: &str,
+) -> Option<u64> {
+    loop {
+        let owner = active.lock().ok()?.device().map(str::to_string);
+        // An owner that is no longer connected has lost its link; its session
+        // only hasn't noticed yet.
+        let owner_connected = match owner
+            .as_deref()
+            .and_then(|o| o.parse::<bluer::Address>().ok())
+        {
+            Some(address) => match adapter.device(address) {
+                Ok(d) => d.is_connected().await.unwrap_or(false),
+                Err(_) => false,
+            },
+            None => false,
+        };
+        let mut active = active.lock().ok()?;
+        // Each L2CAP channel claims from a task of its own, so another claim
+        // may have gone through while that question was out. The answer was
+        // about an owner that is no longer the one to ask about: ask again.
+        // Without this two phones connecting together were both let in, and
+        // the second took the first one's session from under it.
+        if active.device() == owner.as_deref() {
+            return active.start(device, owner_connected);
+        }
+    }
+}
+
+/// Run the Nearby session arriving on `theirs` until it ends. The other end of
+/// the duplex is a pump that puts the frames on whichever BLE transport the
+/// phone chose, and takes the upgraded socket when there is one.
+pub(super) async fn run_inbound_session(
+    theirs: tokio::io::DuplexStream,
+    sender: tokio::sync::broadcast::Sender<ChannelMessage>,
+    upgrade_tx: mpsc::UnboundedSender<tokio::net::TcpStream>,
+    switch_tx: mpsc::UnboundedSender<()>,
+) {
+    let _pause = crate::hdl::DiscoveryPause::new();
+    let mut request = super::InboundRequest::new(theirs, "ble".to_string(), sender.clone());
+    request.set_upgrade_sink(upgrade_tx, switch_tx);
+
+    loop {
+        match request.handle().await {
+            Ok(()) => {}
+            Err(e) => {
+                match e.downcast_ref() {
+                    Some(crate::errors::AppError::NotAnError) => {
+                        info!("{INNER_NAME}: BLE session closed normally");
+                    }
+                    _ => {
+                        warn!(
+                            "{INNER_NAME}: BLE InboundRequest ended in state {:?}: {e}",
+                            request.state.state
+                        );
+                        if request.state.state != crate::hdl::State::Finished {
+                            let _ = sender.send(ChannelMessage {
+                                id: "ble".to_string(),
+                                direction: crate::channel::ChannelDirection::LibToFront,
+                                state: Some(crate::hdl::State::Disconnected),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Carry the session on over the upgraded socket, once the BLE side has let
+/// go of it, until either end closes.
+pub(super) async fn splice_upgraded(
+    mut sock: tokio::net::TcpStream,
+    ours: &mut tokio::io::DuplexStream,
+) {
+    info!("{INNER_NAME}: prior channel released, switching to upgraded socket");
+
+    let mut first = [0u8; 8192];
+    let n = match tokio::time::timeout(Duration::from_secs(45), sock.read(&mut first)).await {
+        Ok(Ok(0)) => {
+            warn!("{INNER_NAME}: peer closed upgraded socket without sending");
+            return;
+        }
+        Ok(Ok(n)) => n,
+        Ok(Err(e)) => {
+            warn!("{INNER_NAME}: upgraded socket failed: {e}");
+            return;
+        }
+        Err(_) => {
+            warn!("{INNER_NAME}: nothing on upgraded socket within 45s");
+            return;
+        }
+    };
+    if ours.write_all(&first[..n]).await.is_err() {
+        return;
+    }
+
+    match tokio::io::copy_bidirectional(&mut sock, ours).await {
+        Ok((from_phone, to_phone)) => {
+            info!("{INNER_NAME}: upgraded socket closed ({from_phone} B in, {to_phone} B out)");
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) =>
+        {
+            info!("{INNER_NAME}: phone closed upgraded socket ({e})");
+        }
+        Err(e) => warn!("{INNER_NAME}: upgraded socket copy error: {e}"),
+    }
+}
+
+/// Whether the adapter can broadcast a full advertisement of `length` bytes:
+/// it has to do extended advertising, and the advertisement has to fit one
+/// beside the 3 bytes of flags and the 4 its service-data header takes.
+async fn can_broadcast(adapter: &bluer::Adapter, length: usize) -> bool {
+    let extended = adapter
+        .supported_advertising_secondary_channels()
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|channels| channels.contains(&SecondaryChannel::OneM));
+    let room = adapter
+        .supported_advertising_capabilities()
+        .await
+        .ok()
+        .flatten()
+        .map_or(0, |c| usize::from(c.max_advertisement_length));
+    extended && length + 7 <= room
+}
+
+/// What the receiver advertises: with its L2CAP channel when it has one and
+/// the broadcast that has to go with it can be made, without it otherwise.
+struct Offer {
+    with_channel: Option<ChannelOffer>,
+    /// The header that names no channel, and the advertisement it points at.
+    plain_header: Advertisement,
+    plain_advertisement: Vec<u8>,
+}
+
+/// The three things that name the channel, which go together or not at all.
+struct ChannelOffer {
+    /// The full advertisement, on the air as an extended advertisement.
+    broadcast: Advertisement,
+    /// The header naming the channel and saying that broadcast exists.
+    header: Advertisement,
+    /// What slot 0 serves beside them.
+    advertisement: Vec<u8>,
+}
+
+/// Put the receiver on the air, and have slot 0 serve the matching
+/// advertisement.
+///
+/// The broadcast goes first, because the rest depends on it. A header that
+/// names the channel with no broadcast behind it makes a phone drop us from
+/// its list every sixteen seconds, and BlueZ can refuse the broadcast with
+/// the adapter able to make it - it has only so many advertising instances.
+/// Then the receiver advertises as one with no channel does, and a phone
+/// reaches it over the GATT socket. Each call decides afresh.
+async fn advertise_all(
+    adapter: &bluer::Adapter,
+    offer: &mut Offer,
+    served: &Mutex<Vec<u8>>,
+) -> bluer::Result<Vec<AdvertisementHandle>> {
+    if let Some(channel) = &mut offer.with_channel {
+        match advertise(adapter, &mut channel.broadcast).await {
+            Ok(broadcast) => {
+                if let Ok(mut served) = served.lock() {
+                    served.clone_from(&channel.advertisement);
+                }
+                let header = advertise(adapter, &mut channel.header).await?;
+                return Ok(vec![header, broadcast]);
+            }
+            Err(e) => warn!(
+                "{INNER_NAME}: could not broadcast the full advertisement ({e}); advertising \
+                 without the L2CAP channel, GATT socket only"
+            ),
+        }
+    }
+    if let Ok(mut served) = served.lock() {
+        served.clone_from(&offer.plain_advertisement);
+    }
+    Ok(vec![advertise(adapter, &mut offer.plain_header).await?])
 }
 
 /// Advertise, falling back to BlueZ's default interval if it refuses ours. An
