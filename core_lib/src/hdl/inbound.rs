@@ -1052,6 +1052,40 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> InboundRequest<S> {
         }
     }
 
+    /// Offer WIFI_LAN again when the phone says it can now take it.
+    ///
+    /// A phone drops its Wi-Fi while its send sheet is open, so the offer made
+    /// when the transfer is accepted often fails: it answers UPGRADE_FAILURE.
+    /// A few seconds later it is back on its network and sends
+    /// BANDWIDTH_UPGRADE_RETRY listing WIFI_LAN (logcat:
+    /// "retryBandwidthUpgradeWhenConnectedToWifi"). It does not then ask for
+    /// a path. It waits for one, and when none came it gave up ten seconds
+    /// after the transfer started and sent the whole file over Bluetooth.
+    ///
+    /// Linux only. Elsewhere the hotspot offer is out by the time a retry
+    /// arrives, and a phone must not be handed a second path while it may be
+    /// taking the first - see `offer_upgrade_paths`.
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    async fn retry_lan_upgrade(
+        &mut self,
+        retry: Option<&location_nearby_connections::BandwidthUpgradeRetryFrame>,
+    ) {
+        let accepted = self.can_upgrade() && self.state.state == State::ReceivingFiles;
+        let listed = retry
+            .map(|r| r.supported_medium.as_slice())
+            .unwrap_or_default();
+        if !accepted || !retry_reopens_lan(listed, self.lan_upgrade_failed) {
+            return;
+        }
+
+        info!("Bandwidth upgrade: the phone is back on Wi-Fi; offering WIFI_LAN again");
+        self.lan_upgrade_failed = false;
+        self.upgrade_offered = Some(UpgradeOffer::WifiLan);
+        if let Err(e) = self.offer_wifi_lan_upgrade().await {
+            warn!("Bandwidth upgrade: offering WIFI_LAN again failed: {e}");
+        }
+    }
+
     #[cfg(not(all(
         feature = "experimental",
         any(target_os = "linux", target_os = "windows")
@@ -1826,6 +1860,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> InboundRequest<S> {
                 if let Err(e) = self.send_supported_mediums().await {
                     warn!("send_supported_mediums failed: {}", e);
                 }
+                #[cfg(all(feature = "experimental", target_os = "linux"))]
+                self.retry_lan_upgrade(v1_frame.bandwidth_upgrade_retry.as_ref())
+                    .await;
             }
             _ => {
                 error!("Unhandled offline frame encrypted: {:?}", offline);
@@ -2641,6 +2678,16 @@ fn next_upgrade_offer(
     (offered != Some(next)).then_some(next)
 }
 
+/// Whether a BANDWIDTH_UPGRADE_RETRY listing these mediums is the phone
+/// saying a WIFI_LAN offer it turned down would work now. Only after such a
+/// failure: before one, the offer made on accepting is still to come or still
+/// out, and a second would be the same offer twice.
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+fn retry_reopens_lan(listed: &[i32], lan_failed: bool) -> bool {
+    use crate::location_nearby_connections::bandwidth_upgrade_retry_frame::Medium;
+    lan_failed && listed.contains(&(Medium::WifiLan as i32))
+}
+
 /// Accept connections on the upgrade listener until one introduces itself as
 /// `expected_endpoint_id`, hand that socket to `upgrade_tx`, and stop.
 ///
@@ -2828,6 +2875,25 @@ mod tests {
             next_upgrade_offer(true, true, Some(UpgradeOffer::WifiHotspot)),
             None
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_retry_listing_the_lan_reopens_it_only_after_it_failed() {
+        use crate::location_nearby_connections::bandwidth_upgrade_retry_frame::Medium;
+        // What a Pixel lists once it is back on its network.
+        let back_on_wifi = [
+            Medium::WifiLan as i32,
+            Medium::WifiDirect as i32,
+            Medium::WifiHotspot as i32,
+            Medium::Ble as i32,
+        ];
+        assert!(retry_reopens_lan(&back_on_wifi, true));
+        // The first offer is still out, or not made yet.
+        assert!(!retry_reopens_lan(&back_on_wifi, false));
+        // It failed, and the phone still has no network to take it on.
+        assert!(!retry_reopens_lan(&[Medium::Ble as i32], true));
+        assert!(!retry_reopens_lan(&[], true));
     }
 
     #[test]
