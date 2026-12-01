@@ -53,6 +53,23 @@ static DISCOVERED: std::sync::LazyLock<
 static NAME_ADDRESSES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Vec<String>>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+/// The L2CAP channel each listed device takes Nearby connections on, by name.
+///
+/// By name for the same reason as `NAME_ADDRESSES`: the address the PSM was
+/// advertised from has usually rotated by the time the user picks the device.
+/// Linux only, because only there does the send path open that channel - see
+/// `blea_l2cap`.
+#[cfg(target_os = "linux")]
+static PEER_PSMS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u16>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// The L2CAP channel advertised by the device listed at `address`, if any.
+#[cfg(target_os = "linux")]
+pub fn discovered_psm(address: &str) -> Option<u16> {
+    let name = name_for_address(address)?;
+    PEER_PSMS.lock().ok().and_then(|p| p.get(&name).copied())
+}
+
 /// Record a peripheral under `name`, and repoint every address previously seen
 /// for that name at it, so a stale entry in the UI still connects.
 fn remember_peer(name: &str, address: &str, peripheral: &btleplug::platform::Peripheral) {
@@ -389,6 +406,10 @@ pub fn clear_lan_peers() {
     }
     if let Ok(mut d) = DISCOVERED.lock() {
         d.clear();
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(mut p) = PEER_PSMS.lock() {
+        p.clear();
     }
 }
 
@@ -793,6 +814,15 @@ impl BleDiscovery {
                                 }
                                 match found {
                                     Some((name, device_type)) => {
+                                        // Before it is listed, so a send
+                                        // started the moment it appears
+                                        // already knows the channel.
+                                        #[cfg(target_os = "linux")]
+                                        if let (Some(psm), Ok(mut psms)) =
+                                            (header.psm, PEER_PSMS.lock())
+                                        {
+                                            psms.insert(name.clone(), psm);
+                                        }
                                         list_peer(
                                             &sender,
                                             name,
@@ -835,6 +865,17 @@ impl BleDiscovery {
                         // Full form: the name came with it, so publish straight
                         // away - no connection needed.
                         Some(name) => {
+                            // Before it is listed, for the reason the header
+                            // path gives above.
+                            #[cfg(target_os = "linux")]
+                            if let (Some(psm), Ok(mut psms)) = (
+                                advertised
+                                    .as_deref()
+                                    .and_then(super::ble_receiver::advertised_psm),
+                                PEER_PSMS.lock(),
+                            ) {
+                                psms.insert(name.clone(), psm);
+                            }
                             list_peer(&self.sender, name, p.device_type, &address, &peripheral)
                         }
                         // Fast form carries no name, so it has to be read over
