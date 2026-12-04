@@ -1940,40 +1940,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> InboundRequest<S> {
         &mut self,
         v1_frame: &sharing_nearby::V1Frame,
     ) -> Result<(), anyhow::Error> {
-        // A Response here means the peer thinks *it* is receiving.
+        // A Response here is the sender accepting on its own side, ahead of
+        // its Introduction. It is not a peer that thinks it is receiving.
         //
         // The sender drives PairedKeyEncryption -> PairedKeyResult ->
-        // Introduction; the receiver answers with Response. So a Response
-        // arriving where an Introduction belongs is a role mismatch, not a
-        // corrupt frame - the peer connected believing we were sending to it.
+        // Introduction, and the receiver answers the Introduction with a
+        // Response. A phone with nothing to ask its own user also sends a
+        // Response of its own (logcat: "SkipLocalAcceptance", then
+        // "WaitForReceiverResponse(localAccepted=true)"), as a separate
+        // payload from the Introduction, and nothing orders the two. Usually
+        // the Introduction lands first and the Response is ignored in the
+        // state after it. A Pixel 11 on GMS 26.45 was caught putting the
+        // Response on the wire 16 ms ahead of the Introduction instead.
         //
-        // Seen after a completed PC -> phone transfer, when the phone then
-        // connects over BLE still holding the earlier session's role. This
-        // handler can only receive, so there is nothing to salvage; say so
-        // plainly instead of failing with a confusing "missing field" and
-        // leaving the card hanging.
+        // This used to be read as a role mismatch and the session dropped,
+        // with the Introduction already on its way: the intermittent "peer
+        // connected as a receiver". The frame is simply not the one this
+        // state waits for, so leave the state alone and keep waiting.
+        //
+        // Nothing here bounds that wait, as nothing bounds any other state:
+        // a peer that never sends its Introduction ends the session when it
+        // closes its connection, which the next read reports.
         if v1_frame.r#type() == sharing_nearby::v1_frame::FrameType::Response {
-            warn!(
-                "Peer sent Response where an Introduction belongs: it believes it is the \
-                 receiver. Dropping the session so it can start a fresh one."
-            );
-            // Tell it to let go, so the stale role dies with this connection.
-            // Without this the peer keeps the role and every retry fails the
-            // same way until the *app* is restarted, which is what we saw.
-            if let Err(e) = self.disconnection().await {
-                debug!("Could not send disconnection to the confused peer: {e}");
-            }
-            self.update_state(
-                |e| {
-                    e.state = State::Disconnected;
-                },
-                true,
-            )
-            .await;
-            return Err(anyhow!(
-                "peer connected as a receiver, expecting us to send - it is still holding the \
-                 role from an earlier transfer. Nothing to receive here."
-            ));
+            info!("The sender's Response arrived ahead of its Introduction; waiting for that");
+            return Ok(());
         }
 
         let introduction = v1_frame.introduction.as_ref().ok_or_else(|| {
@@ -2948,5 +2938,41 @@ mod tests {
             .await
             .expect("the listener outlived its transfer")
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod transfer_setup_tests {
+    use tokio::io::duplex;
+    use tokio::sync::broadcast;
+
+    use super::*;
+
+    /// A phone sends its own Response beside its Introduction, in either
+    /// order. One that arrives first must not end the session.
+    #[tokio::test]
+    async fn a_response_ahead_of_the_introduction_is_waited_out() {
+        use sharing_nearby::connection_response_frame::Status;
+        use sharing_nearby::v1_frame::FrameType;
+
+        let (_peer, ours) = duplex(1024);
+        let mut request = InboundRequest::new(ours, "inbound".to_owned(), broadcast::channel(8).0);
+        request.state.state = State::ReceivedPairedKeyResult;
+
+        let response = sharing_nearby::Frame {
+            version: Some(sharing_nearby::frame::Version::V1.into()),
+            v1: Some(sharing_nearby::V1Frame {
+                r#type: Some(FrameType::Response.into()),
+                connection_response: Some(sharing_nearby::ConnectionResponseFrame {
+                    status: Some(Status::Accept.into()),
+                }),
+                ..Default::default()
+            }),
+        };
+        request
+            .process_transfer_setup(&response)
+            .await
+            .expect("the session goes on");
+        assert_eq!(request.state.state, State::ReceivedPairedKeyResult);
     }
 }

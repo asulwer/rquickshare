@@ -23,20 +23,20 @@ immediately, then line up the `NearbyConnections` UKEY2 lines
 (`startClient`, Weave socket error, `status 133`, `EOFException`,
 `onDisconnected`) against our `SentUkeyClientInit` timestamp.
 
-## B. Role confusion after a transfer
+## B. Role confusion after a transfer (resolved)
 
-The phone occasionally holds a stale *receiver* role, so a subsequent
-connection comes in as the wrong role.
+A Response frame sometimes arrived where an Introduction was expected, and the
+session was dropped as a role mismatch (`peer connected as a receiver …`).
 
-- Our side: a Response frame arrives where an introduction is expected; we
-  detect it (`peer connected as a receiver …`), disconnect, and fail cleanly so
-  the transfer can be retried.
-- Suspected trigger: the Quick Share extension making the phone drop and
-  reconnect WiFi mid-session, leaving its medium-selection / role state stale.
+It was not a stale role. A phone that has nothing to ask its own user sends a
+Response of its own beside its Introduction, as a separate payload, and the two
+are not ordered. Logcat from a Pixel 11 (GMS 26.45) shows the phone acting as
+the sender throughout (`SkipLocalAcceptance`, `SEND_INTRODUCTION`), with a
+10-byte payload going out 16 ms ahead of the 105-byte Introduction. Usually the
+Introduction lands first and the Response is ignored in the state after it.
 
-To root-cause, capture phone logcat spanning the end of one transfer and the
-start of the next, and check the `NearbySharing` role / advertising state
-between them.
+`process_introduction` now skips a Response and keeps waiting for the
+Introduction.
 
 ## C. The phone drops WiFi while its Quick Share send sheet is open
 
