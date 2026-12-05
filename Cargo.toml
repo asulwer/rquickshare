@@ -1,6 +1,17 @@
 [workspace]
 members = ["core_lib", "app/main/src-tauri"]
+# Not ours to lint or format: see the patch below.
+exclude = ["vendor"]
 resolver = "2"
+
+# btleplug 0.13.5 with one change to its BlueZ backend, marked "rquickshare
+# patch" in src/bluez/peripheral.rs: it kept a single service per UUID, and a
+# phone running Quick Share exposes two under 0xFEF3 (advertisement slots in
+# one, the Nearby socket in the other). Whichever BlueZ listed first was lost,
+# so reading a phone's name and opening a socket to it each failed about half
+# the time on Linux. Drop this once btleplug merges same-UUID services itself.
+[patch.crates-io]
+btleplug = { path = "vendor/btleplug" }
 
 # Single source of truth for the version. Both crates inherit it via
 # `version.workspace = true`, and tauri.conf.json reads it from

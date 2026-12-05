@@ -69,6 +69,21 @@ Then:
 - `advertisement_hash`: 4 bytes = `SHA256(full BleAdvertisement bytes)[:4]`
 - `psm`: 2 bytes big-endian (`0x0000` when no L2CAP)
 
+A receiver that takes connections on an L2CAP channel puts its PSM here, sets
+the extended-advertisement flag, and also broadcasts the full BleAdvertisement
+in a second, extended advertisement, with the PSM in the extra fields after
+the device token (`[mask 0x01][psm u16 BE]`). The Linux receiver does all
+three (`blea_recv_linux.rs`, `blea_l2cap.rs`), and they go together. Measured
+against a Pixel 11 on GMS 26.45:
+
+- header with a PSM but no broadcast: the phone fetches the advertisement over
+  L2CAP, then drops the device from its list about every sixteen seconds and
+  finds it again a moment later;
+- PSM only in the GATT advertisement, header without: the phone lists the
+  device and cannot connect to it ("Can't find MAC Address");
+- all three: the phone lists the device from the broadcast with no connection
+  at all, keeps it listed, and opens the channel for the transfer.
+
 ## Layer 2: BleAdvertisement (the full advertisement; served via GATT or extended adv)
 
 Regular (non-fast) layout:

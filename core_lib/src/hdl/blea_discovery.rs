@@ -53,6 +53,23 @@ static DISCOVERED: std::sync::LazyLock<
 static NAME_ADDRESSES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Vec<String>>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+/// The L2CAP channel each listed device takes Nearby connections on, by name.
+///
+/// By name for the same reason as `NAME_ADDRESSES`: the address the PSM was
+/// advertised from has usually rotated by the time the user picks the device.
+/// Linux only, because only there does the send path open that channel - see
+/// `blea_l2cap`.
+#[cfg(target_os = "linux")]
+static PEER_PSMS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u16>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// The L2CAP channel advertised by the device listed at `address`, if any.
+#[cfg(target_os = "linux")]
+pub fn discovered_psm(address: &str) -> Option<u16> {
+    let name = name_for_address(address)?;
+    PEER_PSMS.lock().ok().and_then(|p| p.get(&name).copied())
+}
+
 /// Record a peripheral under `name`, and repoint every address previously seen
 /// for that name at it, so a stale entry in the UI still connects.
 fn remember_peer(name: &str, address: &str, peripheral: &btleplug::platform::Peripheral) {
@@ -140,17 +157,26 @@ pub async fn refresh_peripheral(address: &str) -> Option<btleplug::platform::Per
             if identified.contains(&id) {
                 continue;
             }
-            let Some(advertised) = super::parse_peer_advertisement(data) else {
-                // Some other use of the copresence service.
-                identified.insert(id);
-                continue;
+            // The name when the advertisement carries one, otherwise how
+            // many GATT slots to look for it in: one for the fast form, the
+            // header's own count when a header is all there is.
+            let (advertised_name, slots) = match super::parse_peer_advertisement(data) {
+                Some(advertised) => (advertised.name, 1),
+                None => match super::parse_advertisement_header(data) {
+                    Some(header) => (None, header.slots),
+                    None => {
+                        // Some other use of the copresence service.
+                        identified.insert(id);
+                        continue;
+                    }
+                },
             };
             let Ok(p) = adapter.peripheral(&id).await else {
                 continue;
             };
-            let name = match advertised.name {
+            let name = match advertised_name {
                 Some(name) => name,
-                None => match read_peer_advertisement(&p).await {
+                None => match read_peer_advertisement(&p, slots).await {
                     Some((name, _)) => name,
                     None => continue,
                 },
@@ -165,7 +191,7 @@ pub async fn refresh_peripheral(address: &str) -> Option<btleplug::platform::Per
     // The bound stands in for the phone having gone out of range, which no
     // event reports: without it a send to a phone that left would sit in
     // "Connecting..." for good.
-    let found = tokio::time::timeout(std::time::Duration::from_secs(8), search)
+    let found = tokio::time::timeout(REFRESH_BOUND, search)
         .await
         .ok()
         .flatten();
@@ -187,11 +213,66 @@ pub async fn refresh_peripheral(address: &str) -> Option<btleplug::platform::Per
 /// The copresence service a discoverable Quick Share receiver advertises.
 const SERVICE_UUID_COPRESENCE: Uuid = super::COPRESENCE_SERVICE_UUID;
 
-/// Slot 0 of the copresence service: the peer's full BleAdvertisement.
+/// Slot 0 of the copresence service: a peer's full BleAdvertisement. Slot `n`
+/// is the same UUID with `n` in its low bits (google/nearby
+/// `GenerateAdvertisementUuid`), one slot per service the peer advertises.
 const ADV_SLOT0_UUID: Uuid = uuid::uuid!("00000000-0000-3000-8000-000000000000");
 
-/// Connect briefly, read the peer's slot-0 advertisement, and pull the device
-/// name and type out of it. `None` if it isn't a Quick Share receiver.
+/// How many times a peer advertising only a header is read before it is given
+/// up on. Stands in for "this is not a Quick Share receiver", which a read that
+/// fails cannot tell from a link that dropped: the retries are driven by the
+/// peer's own advertisements, and this stops a device whose bloom filter merely
+/// collides with ours from being connected to for as long as it is in range.
+const MAX_HEADER_READS: u8 = 3;
+
+/// How long reading a peer's advertisement may take. Stands in for the answer
+/// a device that accepts a connection and then says nothing never sends, which
+/// no event marks as missing.
+#[cfg(not(target_os = "linux"))]
+const IDENTIFY_BOUND: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// As above, but long enough for BlueZ to bring the link up at all.
+///
+/// The kernel starts an LE connection when it next hears the peer advertise,
+/// and while a scan runs the controller reports each advertiser once per scan
+/// window: 10.24 s, then a new window. Eight seconds was always inside the
+/// window the peer had already been reported in, so every connect was dropped
+/// before it could begin ("Connect Failed ... Disconnected" in btmon, with no
+/// LE Create Connection before it). `read_peer_advertisement` pauses our own
+/// scan to start a new window at once; this covers the case where the alert
+/// listener's scan keeps the old one going, and the link waits for the next.
+#[cfg(target_os = "linux")]
+const IDENTIFY_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long a refresh looks for the peer before the send is told it is gone.
+/// Stands in for the phone having left range, which no event reports.
+#[cfg(not(target_os = "linux"))]
+const REFRESH_BOUND: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// As above, with room for one read of a peer that advertises only a header.
+///
+/// The refresh runs a scan of its own, which the pause in
+/// `read_peer_advertisement` does not stop, so that read is the case
+/// `IDENTIFY_BOUND` describes: the link waits for the next scan window. Eight
+/// seconds would end before that read's own bound, and a read cut off from
+/// outside never gets to disconnect.
+#[cfg(target_os = "linux")]
+const REFRESH_BOUND: std::time::Duration = std::time::Duration::from_secs(8 + 20);
+
+/// Which advertisement slot a characteristic serves, if it is one of the first
+/// `slots`.
+fn advertisement_slot(uuid: Uuid, slots: u8) -> Option<u8> {
+    let offset = uuid.as_u128().checked_sub(ADV_SLOT0_UUID.as_u128())?;
+    u8::try_from(offset).ok().filter(|slot| *slot < slots)
+}
+
+/// Connect briefly, read the peer's first `slots` advertisement slots, and pull
+/// the device name and type out of the one that is NearbySharing. `None` if it
+/// isn't a Quick Share receiver.
+///
+/// A phone advertising in the fast form keeps NearbySharing in slot 0. One
+/// advertising only a header has a slot per service, in no promised order, so
+/// each is read until one parses.
 ///
 /// The connection is dropped afterwards: the send path reconnects when the user
 /// actually picks this target. Bounded, because a device that accepts a
@@ -200,24 +281,53 @@ const ADV_SLOT0_UUID: Uuid = uuid::uuid!("00000000-0000-3000-8000-000000000000")
 /// marks as missing.
 async fn read_peer_advertisement(
     peripheral: &btleplug::platform::Peripheral,
+    slots: u8,
 ) -> Option<(String, u8)> {
+    // Stopping our scan ends the scan window the peer was just reported in, so
+    // the kernel hears it again and can connect - see `IDENTIFY_BOUND`. Windows
+    // connects through a running scan, and pausing there would only hide other
+    // peers for the length of the read.
+    #[cfg(target_os = "linux")]
+    let _pause = DiscoveryPause::new();
+
     let work = async {
         if !peripheral.is_connected().await.ok()? {
-            peripheral.connect().await.ok()?;
+            if let Err(e) = peripheral.connect().await {
+                debug!("{INNER_NAME}: could not connect to read an advertisement: {e}");
+                return None;
+            }
         }
-        peripheral.discover_services().await.ok()?;
-        let slot0 = peripheral
+        if let Err(e) = peripheral.discover_services().await {
+            debug!("{INNER_NAME}: could not list a peer's GATT services: {e}");
+            return None;
+        }
+        let mut read = 0usize;
+        for slot in peripheral
             .characteristics()
             .into_iter()
-            .find(|c| c.uuid == ADV_SLOT0_UUID)?;
-        let value = peripheral.read(&slot0).await.ok()?;
-        super::parse_full_advertisement(&value)
+            .filter(|c| advertisement_slot(c.uuid, slots).is_some())
+        {
+            // A slot that won't read belongs to a service that has stopped
+            // advertising; the next one may still be ours.
+            let Ok(value) = peripheral.read(&slot).await else {
+                continue;
+            };
+            read += 1;
+            if let Some(found) = super::parse_full_advertisement(&value) {
+                return Some(found);
+            }
+        }
+        debug!("{INNER_NAME}: none of the {read} advertisement slot(s) read was NearbySharing");
+        None
     };
 
-    let result = tokio::time::timeout(std::time::Duration::from_secs(8), work)
-        .await
-        .ok()
-        .flatten();
+    let result = match tokio::time::timeout(IDENTIFY_BOUND, work).await {
+        Ok(found) => found,
+        Err(_) => {
+            debug!("{INNER_NAME}: no answer reading a peer's advertisement, giving up on it");
+            None
+        }
+    };
 
     // Don't hold connections to every device in range.
     let _ = peripheral.disconnect().await;
@@ -297,6 +407,10 @@ pub fn clear_lan_peers() {
     if let Ok(mut d) = DISCOVERED.lock() {
         d.clear();
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(mut p) = PEER_PSMS.lock() {
+        p.clear();
+    }
 }
 
 fn known_on_lan(name: &str) -> bool {
@@ -373,6 +487,22 @@ impl Drop for AdvertisePause {
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn ble_sends() -> tokio::sync::watch::Receiver<usize> {
     BLE_SEND_COUNT.subscribe()
+}
+
+/// Whether a BLE send is under way, from before its connection is made.
+///
+/// Discovery starts no connection of its own while one is. A phone can
+/// advertise from two addresses at once - a Pixel 11 does, its full
+/// advertisement from one and its header from another - so the device a read
+/// would connect to may be the one being sent to. The read then gets the
+/// link, and the send's connection to the other address sat unanswered until
+/// the kernel gave up on it, twenty seconds later.
+///
+/// Linux only, where that was seen and where BlueZ makes one connection at a
+/// time; the other platforms keep reading as they did.
+#[cfg(target_os = "linux")]
+fn sending_over_ble() -> bool {
+    *BLE_SEND_COUNT.borrow() > 0
 }
 
 impl Drop for DiscoveryPause {
@@ -461,6 +591,8 @@ impl BleDiscovery {
         // again this session.
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut not_sharing: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Reads attempted so far on peers that advertise only a header.
+        let mut header_reads: HashMap<String, u8> = HashMap::new();
 
         // Publish through this while we run, so `note_lan_peer` can retract a
         // BLE entry the moment mDNS resolves the same device.
@@ -472,7 +604,10 @@ impl BleDiscovery {
         // `tokio::spawn` so they are reaped as they finish and, more
         // importantly, aborted when the scan stops - a cancelled scan must not
         // leave GATT connections being opened in the background.
-        let mut identifiers: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+        //
+        // A task returns the address of a peer it could not read, so that
+        // peer's next advertisement gets another go.
+        let mut identifiers: tokio::task::JoinSet<Option<String>> = tokio::task::JoinSet::new();
         // Watch for transfers so we can get off the radio while one runs.
         let mut transfers = TRANSFER_COUNT.subscribe();
         let mut scanning = true;
@@ -517,9 +652,15 @@ impl BleDiscovery {
                 // life of a long scan. Guarded because `join_next` on an empty
                 // set returns immediately.
                 Some(res) = identifiers.join_next(), if !identifiers.is_empty() => {
-                    if let Err(e) = res {
-                        if !e.is_cancelled() {
-                            debug!("{INNER_NAME}: peer identification task failed: {e}");
+                    match res {
+                        Ok(Some(unread)) => {
+                            seen.remove(&unread);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            if !e.is_cancelled() {
+                                debug!("{INNER_NAME}: peer identification task failed: {e}");
+                            }
                         }
                     }
                 }
@@ -624,6 +765,79 @@ impl BleDiscovery {
                         .as_deref()
                         .and_then(super::parse_peer_advertisement)
                     else {
+                        // A header and nothing else: a Pixel showing its
+                        // receive screen advertises this way, with its name and
+                        // everything else behind GATT. Skipping it as "not
+                        // NearbySharing" was why such a phone never appeared
+                        // here once it was off the network. Read its slots the
+                        // way the fast form's name is read, but with nothing to
+                        // fall back on - a header carries no endpoint ID to
+                        // list it under.
+                        if let Some(header) = advertised
+                            .as_deref()
+                            .and_then(super::parse_advertisement_header)
+                        {
+                            let slots = header.slots;
+                            let tries = header_reads.entry(address.clone()).or_insert(0);
+                            if *tries >= MAX_HEADER_READS {
+                                debug!(
+                                    "{INNER_NAME}: {address} advertises a header but could not \
+                                     be read as NearbySharing, skipping"
+                                );
+                                not_sharing.insert(address);
+                                continue;
+                            }
+                            // Not counted as a try, and not marked seen: its
+                            // next advertisement after the send is looked at
+                            // afresh.
+                            #[cfg(target_os = "linux")]
+                            if sending_over_ble() {
+                                continue;
+                            }
+                            *tries += 1;
+                            seen.insert(address.clone());
+                            debug!(
+                                "{INNER_NAME}: {address} advertises a {slots}-slot header, \
+                                 reading it over GATT"
+                            );
+
+                            let sender = self.sender.clone();
+                            let peripheral = peripheral.clone();
+                            let in_flight = in_flight.clone();
+                            if let Ok(mut m) = in_flight.lock() {
+                                m.insert(address.clone(), peripheral.clone());
+                            }
+                            identifiers.spawn(async move {
+                                let found = read_peer_advertisement(&peripheral, slots).await;
+                                if let Ok(mut m) = in_flight.lock() {
+                                    m.remove(&address);
+                                }
+                                match found {
+                                    Some((name, device_type)) => {
+                                        // Before it is listed, so a send
+                                        // started the moment it appears
+                                        // already knows the channel.
+                                        #[cfg(target_os = "linux")]
+                                        if let (Some(psm), Ok(mut psms)) =
+                                            (header.psm, PEER_PSMS.lock())
+                                        {
+                                            psms.insert(name.clone(), psm);
+                                        }
+                                        list_peer(
+                                            &sender,
+                                            name,
+                                            device_type,
+                                            &address,
+                                            &peripheral,
+                                        );
+                                        None
+                                    }
+                                    None => Some(address),
+                                }
+                            });
+                            continue;
+                        }
+
                         // Marking these seen up front lost real peers: a
                         // UUID-only advertisement has nothing to parse yet, and
                         // the one carrying the payload was then never looked at.
@@ -638,12 +852,30 @@ impl BleDiscovery {
                         }
                         continue;
                     };
+                    // The fast form has to be read over GATT for its name; see
+                    // `sending_over_ble` for why that waits. Left unseen, so it
+                    // is read once the send is over.
+                    #[cfg(target_os = "linux")]
+                    if p.name.is_none() && sending_over_ble() {
+                        continue;
+                    }
                     seen.insert(address.clone());
 
                     match p.name {
                         // Full form: the name came with it, so publish straight
                         // away - no connection needed.
                         Some(name) => {
+                            // Before it is listed, for the reason the header
+                            // path gives above.
+                            #[cfg(target_os = "linux")]
+                            if let (Some(psm), Ok(mut psms)) = (
+                                advertised
+                                    .as_deref()
+                                    .and_then(super::ble_receiver::advertised_psm),
+                                PEER_PSMS.lock(),
+                            ) {
+                                psms.insert(name.clone(), psm);
+                            }
                             list_peer(&self.sender, name, p.device_type, &address, &peripheral)
                         }
                         // Fast form carries no name, so it has to be read over
@@ -663,7 +895,7 @@ impl BleDiscovery {
                             }
                             identifiers.spawn(async move {
                                 let (name, device_type) =
-                                    match read_peer_advertisement(&peripheral).await {
+                                    match read_peer_advertisement(&peripheral, 1).await {
                                         Some(v) => v,
                                         None => (
                                             format!(
@@ -679,6 +911,7 @@ impl BleDiscovery {
                                     m.remove(&address);
                                 }
                                 list_peer(&sender, name, device_type, &address, &peripheral);
+                                None
                             });
                         }
                     }
