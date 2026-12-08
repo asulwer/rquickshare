@@ -390,7 +390,6 @@ impl BleListener {
                 ..Default::default()
             })
             .await?;
-        let mut events = adapter.discover_devices().await?;
         info!("{INNER_NAME}: listening with a continuous scan");
 
         // Each device's service data is read once when it's first heard, then
@@ -399,32 +398,66 @@ impl BleListener {
         // without querying BlueZ again. A device stops sharing when its data
         // changes to something else, or when BlueZ removes it, 30 s after
         // its last advert. Bonded devices are never removed.
-        let mut service_data = SelectAll::new();
+        //
+        // The scan stands down whenever discovery's does, and comes back with
+        // it. A scan left running holds off the connection a read or a send is
+        // making (`SCAN_HOLDS_OFF_CONNECT` in `blea_discovery`), and BlueZ goes
+        // on scanning for as long as any one client asks it to.
+        let mut pauses = crate::hdl::discovery_pauses();
         let mut sharing = ShareTracker::default();
-        loop {
+        'listening: loop {
             tokio::select! {
                 _ = ctk.cancelled() => break,
                 _ = turned_off(&mut self.enabled) => {
                     info!("{INNER_NAME}: turned off, stopping the scan");
                     break;
                 }
-                event = events.next() => match event {
-                    Some(AdapterEvent::DeviceAdded(address)) => {
-                        if let Ok(device) = adapter.device(address) {
-                            service_data.push(follow_service_data(device));
+                // The sender is a static, so this cannot fail.
+                clear = resumed(&mut pauses) => {
+                    if !clear {
+                        break;
+                    }
+                }
+            }
+            // Dropping this is what stops the scan. It starts by listing every
+            // device BlueZ still knows, so one removed while we were stood
+            // down, which was never reported lost, is forgotten here.
+            let mut events = adapter.discover_devices().await?;
+            let known: HashSet<bluer::Address> =
+                adapter.device_addresses().await?.into_iter().collect();
+            sharing.keep(&known);
+            let mut service_data = SelectAll::new();
+            loop {
+                tokio::select! {
+                    _ = ctk.cancelled() => break 'listening,
+                    _ = turned_off(&mut self.enabled) => {
+                        info!("{INNER_NAME}: turned off, stopping the scan");
+                        break 'listening;
+                    }
+                    Ok(()) = pauses.changed() => {
+                        if *pauses.borrow() > 0 {
+                            debug!("{INNER_NAME}: discovery is paused, standing down");
+                            break;
                         }
                     }
-                    Some(AdapterEvent::DeviceRemoved(address)) => sharing.lost(&address),
-                    Some(_) => {}
-                    // Discovery stopped under us, e.g. the adapter was
-                    // powered off.
-                    None => return Err(anyhow!("BlueZ stopped the scan")),
-                },
-                Some((address, data)) = service_data.next() => {
-                    if !carries_sharing(&data) {
-                        sharing.lost(&address);
-                    } else if sharing.found(address) {
-                        self.alert(address);
+                    event = events.next() => match event {
+                        Some(AdapterEvent::DeviceAdded(address)) => {
+                            if let Ok(device) = adapter.device(address) {
+                                service_data.push(follow_service_data(device));
+                            }
+                        }
+                        Some(AdapterEvent::DeviceRemoved(address)) => sharing.lost(&address),
+                        Some(_) => {}
+                        // Discovery stopped under us, e.g. the adapter was
+                        // powered off.
+                        None => return Err(anyhow!("BlueZ stopped the scan")),
+                    },
+                    Some((address, data)) = service_data.next() => {
+                        if !carries_sharing(&data) {
+                            sharing.lost(&address);
+                        } else if sharing.found(address) {
+                            self.alert(address);
+                        }
                     }
                 }
             }
@@ -498,6 +531,13 @@ async fn turned_off(enabled: &mut watch::Receiver<bool>) {
     }
 }
 
+/// Completes once no `DiscoveryPause` is held. `false` if that can no longer
+/// be followed.
+#[cfg(target_os = "linux")]
+async fn resumed(pauses: &mut watch::Receiver<usize>) -> bool {
+    pauses.wait_for(|held| *held == 0).await.is_ok()
+}
+
 /// Which addresses are sharing right now. A sharing phone changes address
 /// every few seconds, so one share is a run of short-lived addresses; this
 /// tells the first of them apart from the rest.
@@ -533,6 +573,12 @@ impl<K: Eq + Hash> ShareTracker<K> {
     #[cfg(target_os = "linux")]
     fn clear(&mut self) {
         self.sharing.clear();
+    }
+
+    /// Forgets every address not in `known`.
+    #[cfg(target_os = "linux")]
+    fn keep(&mut self, known: &HashSet<K>) {
+        self.sharing.retain(|address| known.contains(address));
     }
 }
 

@@ -128,59 +128,88 @@ pub async fn refresh_peripheral(address: &str) -> Option<btleplug::platform::Per
     // has none. The old refresh only ever read GATT, which never found a phone
     // that puts its full advertisement in the service data. One that could not
     // be read gets another go on its next advertisement.
-    let search = async {
-        let mut identified = std::collections::HashSet::new();
-        while let Some(event) = events.next().await {
-            let CentralEvent::ServiceDataAdvertisement { id, service_data } = event else {
-                continue;
-            };
-            let Some(data) = service_data.get(&SERVICE_UUID_COPRESENCE) else {
-                continue;
-            };
-            if identified.contains(&id) {
-                continue;
-            }
-            // The name when the advertisement carries one, otherwise how
-            // many GATT slots to look for it in: one for the fast form, the
-            // header's own count when a header is all there is.
-            let (advertised_name, slots) = match super::parse_peer_advertisement(data) {
-                Some(advertised) => (advertised.name, 1),
-                None => match readable_header(data) {
-                    Some(header) => (None, header.slots),
-                    None => {
-                        // Some other use of the copresence service.
-                        identified.insert(id);
-                        continue;
-                    }
-                },
-            };
-            let Ok(p) = adapter.peripheral(&id).await else {
-                continue;
-            };
-            let name = match advertised_name {
-                Some(name) => name,
-                None => match read_peer_advertisement(&p, slots).await {
-                    Some((name, _)) => name,
-                    None => continue,
-                },
-            };
-            identified.insert(id);
-            if name == wanted {
-                return Some(p);
-            }
-        }
-        None
-    };
+    //
     // The bound stands in for the phone having gone out of range, which no
     // event reports: without it a send to a phone that left would sit in
-    // "Connecting..." for good.
-    let found = tokio::time::timeout(REFRESH_BOUND, search)
-        .await
-        .ok()
-        .flatten();
+    // "Connecting..." for good. It bounds the wait for advertisements and not a
+    // read already under way, which has `IDENTIFY_BOUND` of its own: a read cut
+    // off from outside never gets to disconnect.
+    let gone = tokio::time::sleep(REFRESH_BOUND);
+    tokio::pin!(gone);
+    let mut scanning = true;
+    let mut identified = std::collections::HashSet::new();
+    let found = loop {
+        let event = tokio::select! {
+            biased;
+            _ = &mut gone => break None,
+            event = events.next() => event,
+        };
+        let Some(event) = event else {
+            break None;
+        };
+        let CentralEvent::ServiceDataAdvertisement { id, service_data } = event else {
+            continue;
+        };
+        let Some(data) = service_data.get(&SERVICE_UUID_COPRESENCE) else {
+            continue;
+        };
+        if identified.contains(&id) {
+            continue;
+        }
+        // The name when the advertisement carries one, otherwise how
+        // many GATT slots to look for it in: one for the fast form, the
+        // header's own count when a header is all there is.
+        let (advertised_name, slots) = match super::parse_peer_advertisement(data) {
+            Some(advertised) => (advertised.name, 1),
+            None => match readable_header(data) {
+                Some(header) => (None, header.slots),
+                None => {
+                    // Some other use of the copresence service.
+                    identified.insert(id);
+                    continue;
+                }
+            },
+        };
+        let Ok(p) = adapter.peripheral(&id).await else {
+            continue;
+        };
+        let name = match advertised_name {
+            Some(name) => Some(name),
+            None => {
+                // This scan is the one left running during a send, and it
+                // would hold the read's connection off like any other.
+                if SCAN_HOLDS_OFF_CONNECT && scanning {
+                    if let Err(e) = adapter.stop_scan().await {
+                        debug!("{INNER_NAME}: could not stop the refresh scan: {e}");
+                    }
+                    scanning = false;
+                }
+                read_peer_advertisement(&p, slots)
+                    .await
+                    .map(|(name, _)| name)
+            }
+        };
+        if name.as_deref() == Some(wanted.as_str()) {
+            break Some(p);
+        }
+        // One that could not be read is looked at again on its next
+        // advertisement.
+        if name.is_some() {
+            identified.insert(id);
+        }
+        if !scanning {
+            if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
+                warn!("{INNER_NAME}: could not go on scanning for {wanted}: {e}");
+                break None;
+            }
+            scanning = true;
+        }
+    };
 
-    if let Err(e) = adapter.stop_scan().await {
-        debug!("{INNER_NAME}: could not stop the refresh scan: {e}");
+    if scanning {
+        if let Err(e) = adapter.stop_scan().await {
+            debug!("{INNER_NAME}: could not stop the refresh scan: {e}");
+        }
     }
     match &found {
         Some(p) => {
@@ -229,36 +258,23 @@ const MAX_HEADER_READS: u8 = 3;
 /// How long reading a peer's advertisement may take. Stands in for the answer
 /// a device that accepts a connection and then says nothing never sends, which
 /// no event marks as missing.
-#[cfg(not(target_os = "linux"))]
 const IDENTIFY_BOUND: std::time::Duration = std::time::Duration::from_secs(8);
-
-/// As above, but long enough for BlueZ to bring the link up at all.
-///
-/// The kernel starts an LE connection when it next hears the peer advertise,
-/// and while a scan runs the controller reports each advertiser once per scan
-/// window: 10.24 s, then a new window. Eight seconds was always inside the
-/// window the peer had already been reported in, so every connect was dropped
-/// before it could begin ("Connect Failed ... Disconnected" in btmon, with no
-/// LE Create Connection before it). `read_peer_advertisement` pauses our own
-/// scan to start a new window at once; this covers the case where the alert
-/// listener's scan keeps the old one going, and the link waits for the next.
-#[cfg(target_os = "linux")]
-const IDENTIFY_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How long a refresh looks for the peer before the send is told it is gone.
 /// Stands in for the phone having left range, which no event reports.
-#[cfg(not(target_os = "linux"))]
 const REFRESH_BOUND: std::time::Duration = std::time::Duration::from_secs(8);
 
-/// As above, with room for one read of a peer that advertises only a header.
+/// Whether a running scan holds off a connection, so that scans stop for one.
 ///
-/// The refresh runs a scan of its own, which the pause in
-/// `read_peer_advertisement` does not stop, so that read is the case
-/// `IDENTIFY_BOUND` describes: the link waits for the next scan window. Eight
-/// seconds would end before that read's own bound, and a read cut off from
-/// outside never gets to disconnect.
-#[cfg(target_os = "linux")]
-const REFRESH_BOUND: std::time::Duration = std::time::Duration::from_secs(8 + 20);
+/// On Linux the kernel starts an LE connection when it next hears the peer
+/// advertise, and while a scan runs the controller reports each advertiser once
+/// per scan window: 10.24 s, then a new window. A connect made inside the window
+/// the peer was just reported in waits for the next, and was dropped before it
+/// began ("Connect Failed ... Disconnected" in btmon, with no LE Create
+/// Connection before it). With every scan of ours stopped the kernel listens
+/// afresh and connects at once. Windows connects through a running scan, and
+/// stopping one there would only hide other peers for the length of the read.
+const SCAN_HOLDS_OFF_CONNECT: bool = cfg!(target_os = "linux");
 
 /// Which advertisement slot a characteristic serves, if it is one of the first
 /// `slots`.
@@ -284,10 +300,8 @@ async fn read_peer_advertisement(
     peripheral: &btleplug::platform::Peripheral,
     slots: u8,
 ) -> Option<(String, u8)> {
-    // Stopping our scan ends the scan window the peer was just reported in, so
-    // the kernel hears it again and can connect - see `IDENTIFY_BOUND`. Windows
-    // connects through a running scan, and pausing there would only hide other
-    // peers for the length of the read.
+    // Stops discovery's scan and the alert listener's for the length of the
+    // read - see `SCAN_HOLDS_OFF_CONNECT`. A refresh stops its own.
     #[cfg(target_os = "linux")]
     let _pause = DiscoveryPause::new();
 
@@ -444,6 +458,13 @@ impl Default for DiscoveryPause {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Follows how many `DiscoveryPause`s are held, for the alert listener's scan
+/// to stand down with discovery's.
+#[cfg(target_os = "linux")]
+pub fn discovery_pauses() -> tokio::sync::watch::Receiver<usize> {
+    TRANSFER_COUNT.subscribe()
 }
 
 /// Outbound BLE transfers only - see `AdvertisePause`. A `watch` so the Linux
