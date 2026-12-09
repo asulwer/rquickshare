@@ -422,7 +422,10 @@ impl BleListener {
             // Dropping this is what stops the scan. It starts by listing every
             // device BlueZ still knows, so one removed while we were stood
             // down, which was never reported lost, is forgotten here.
-            let mut events = adapter.discover_devices().await?;
+            let mut events = {
+                let _turn = crate::hdl::scan_start_turn().await;
+                adapter.discover_devices().await?
+            };
             let known: HashSet<bluer::Address> =
                 adapter.device_addresses().await?.into_iter().collect();
             sharing.keep(&known);

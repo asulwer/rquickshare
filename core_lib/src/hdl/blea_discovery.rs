@@ -116,7 +116,7 @@ pub async fn refresh_peripheral(address: &str) -> Option<btleplug::platform::Per
     let adapter = manager.adapters().await.ok()?.into_iter().next()?;
     // Subscribed before the scan starts, so its first advertisements are seen.
     let mut events = adapter.events().await.ok()?;
-    if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
+    if let Err(e) = start_scan(&adapter).await {
         warn!("{INNER_NAME}: could not scan to refresh {wanted}: {e}");
         return None;
     }
@@ -198,7 +198,7 @@ pub async fn refresh_peripheral(address: &str) -> Option<btleplug::platform::Per
             identified.insert(id);
         }
         if !scanning {
-            if let Err(e) = adapter.start_scan(ScanFilter::default()).await {
+            if let Err(e) = start_scan(&adapter).await {
                 warn!("{INNER_NAME}: could not go on scanning for {wanted}: {e}");
                 break None;
             }
@@ -467,6 +467,30 @@ pub fn discovery_pauses() -> tokio::sync::watch::Receiver<usize> {
     TRANSFER_COUNT.subscribe()
 }
 
+/// Held by whichever of our scans is asking BlueZ to start, until BlueZ has
+/// answered.
+///
+/// BlueZ keeps a single start request waiting on the controller
+/// (`adapter->client` in its `start_discovery`). A second client asking before
+/// the first is answered takes that place, and the first is never answered.
+/// Discovery, a refresh and the alert listener are separate clients, and they
+/// start again at the same moment: when a `DiscoveryPause` is released.
+#[cfg(target_os = "linux")]
+static SCAN_STARTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A turn at asking BlueZ to start a scan - see `SCAN_STARTS`.
+#[cfg(target_os = "linux")]
+pub async fn scan_start_turn() -> tokio::sync::MutexGuard<'static, ()> {
+    SCAN_STARTS.lock().await
+}
+
+/// Starts an unfiltered scan on `adapter`.
+async fn start_scan(adapter: &Adapter) -> btleplug::Result<()> {
+    #[cfg(target_os = "linux")]
+    let _turn = scan_start_turn().await;
+    adapter.start_scan(ScanFilter::default()).await
+}
+
 /// Outbound BLE transfers only - see `AdvertisePause`. A `watch` so the Linux
 /// advertiser can wait on it rather than poll.
 static BLE_SEND_COUNT: std::sync::LazyLock<tokio::sync::watch::Sender<usize>> =
@@ -599,7 +623,7 @@ impl BleDiscovery {
         // backend largely ignores it, so filtering at the adapter risks getting
         // nothing at all while looking like "no peer is advertising". Match on
         // the UUID below instead, where we can also log what we *did* see.
-        self.adapter.start_scan(ScanFilter::default()).await?;
+        start_scan(&self.adapter).await?;
 
         // Report each peer once. BLE advertisements repeat several times a
         // second, and a phone using a rotating random address would otherwise
@@ -660,7 +684,7 @@ impl BleDiscovery {
                         scanning = false;
                     } else if !busy && !scanning && radio_on {
                         info!("{INNER_NAME}: transfers finished, resuming the scan");
-                        if let Err(e) = self.adapter.start_scan(ScanFilter::default()).await {
+                        if let Err(e) = start_scan(&self.adapter).await {
                             warn!("{INNER_NAME}: could not resume scanning: {e}");
                         }
                         scanning = true;
@@ -699,7 +723,7 @@ impl BleDiscovery {
                             CentralState::PoweredOn if !radio_on => {
                                 radio_on = true;
                                 if *transfers.borrow() == 0 {
-                                    match self.adapter.start_scan(ScanFilter::default()).await {
+                                    match start_scan(&self.adapter).await {
                                         Ok(()) => {
                                             info!("{INNER_NAME}: Bluetooth back on, scanning again");
                                             scanning = true;
