@@ -95,9 +95,12 @@ const CONTROL_PACKET_ACKNOWLEDGEMENT: u8 = 3;
 /// device without pairing, so a declared length must not size a buffer freely.
 const MAX_PACKET: usize = super::ble_receiver::MAX_WEAVE_MESSAGE;
 
-/// How long the peer has to accept the channel and answer the data-connection
-/// request. Stands in for the refusal a phone that has left its receive screen
-/// never sends: its PSM stays in our list after it stops listening on it.
+/// How long the peer has to answer the data-connection request once it has
+/// accepted the channel. Stands in for the close a phone never sends when it
+/// takes the channel and then says nothing on it: a Pixel 11 did exactly that
+/// here, answering the connect with success and our request with silence, the
+/// link up throughout. Opening the channel is not under this bound - the kernel
+/// reports the peer's refusal, or the loss of the link, as the connect's result.
 ///
 /// On a channel a peer opened to us, how long it has to make that request.
 /// There it stands in for the close a peer never sends when it opens the
@@ -432,7 +435,7 @@ impl Link {
 /// way has no error to report. Connect then returns at once with the channel
 /// still being set up, and the first write is refused as not connected: about
 /// one open in seven here, each one a transfer sent down the GATT socket
-/// instead.
+/// instead. Known to bluer as https://github.com/bluez/bluer/issues/163.
 ///
 /// The kernel reports a connecting Bluetooth socket as writable only once it
 /// is connected (`bt_sock_poll`), and wakes it with an error when the connect
@@ -493,10 +496,14 @@ pub async fn open_l2cap(peripheral: Peripheral, psm: u16) -> Result<BleChannel, 
     };
 
     let setup = async {
+        // Not bounded: a peer with nothing listening on the PSM refuses the
+        // channel, and the kernel ends the connect with that refusal.
         let mut stream = Stream::connect(SocketAddr::new(address, address_type, psm)).await?;
         channel_connected(&stream).await?;
         write_packet(&mut stream, &[REQUEST_DATA_CONNECTION]).await?;
-        let answer = read_packet(&mut stream).await?;
+        let answer = tokio::time::timeout(SETUP_BOUND, read_packet(&mut stream))
+            .await
+            .map_err(|_| anyhow!("no answer from the peer"))??;
         if answer != [RESPONSE_DATA_CONNECTION_READY] {
             return Err(anyhow!(
                 "peer answered the data-connection request with {:02x?}",
@@ -506,11 +513,9 @@ pub async fn open_l2cap(peripheral: Peripheral, psm: u16) -> Result<BleChannel, 
         write_packet(&mut stream, &build_multiplex_connection_request()).await?;
         Ok(stream)
     };
-    let stream = match tokio::time::timeout(SETUP_BOUND, setup).await {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(e)) => return Err(e.context(format!("L2CAP channel {psm:#06x}"))),
-        Err(_) => return Err(anyhow!("L2CAP channel {psm:#06x}: no answer from the peer")),
-    };
+    let stream = setup
+        .await
+        .map_err(|e: anyhow::Error| e.context(format!("L2CAP channel {psm:#06x}")))?;
     info!(
         "{INNER_NAME}: channel {psm:#06x} open to {address}, sending up to {} B at a time",
         stream.as_ref().send_mtu().unwrap_or_default()

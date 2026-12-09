@@ -183,36 +183,17 @@ pub async fn open_ble_by_address(
     // L2CAP first where the peer offers it - `blea_l2cap` says why the GATT
     // socket below is not the one to want on Linux. Failure falls through to
     // it: the PSM is only as current as the advertisement it came from.
-    //
-    // Twice, when the link itself is up. A Pixel re-registering its listening
-    // socket took our channel and never answered on it, while a channel opened
-    // a moment later would have been served; and what the fallback costs on
-    // Linux is a transfer at a few hundred bytes a second. With no link there
-    // is nothing a second try would find different.
-    //
-    // The second try runs only while the link is still up, so it is a new
-    // channel on that link and not a second link. That is not the case Windows
-    // avoids, where a failed link lingers and the phone refuses the session a
-    // new one asks for.
     #[cfg(target_os = "linux")]
     if let Some(psm) = super::discovered_psm(address) {
-        for attempt in 1..=2 {
-            let opened = tokio::select! {
-                r = super::open_l2cap(peripheral.clone(), psm) => r,
-                _ = cancel.cancelled() => {
-                    return Err(anyhow::anyhow!("cancelled while connecting to {address}"));
-                }
-            };
-            match opened {
-                Ok(channel) => return Ok(channel),
-                Err(e) if attempt == 1 && peripheral.is_connected().await.unwrap_or(false) => {
-                    warn!("{INNER_NAME}: {e:#}; trying the channel once more");
-                }
-                Err(e) => {
-                    warn!("{INNER_NAME}: {e:#}; falling back to the GATT socket");
-                    break;
-                }
+        let opened = tokio::select! {
+            r = super::open_l2cap(peripheral.clone(), psm) => r,
+            _ = cancel.cancelled() => {
+                return Err(anyhow::anyhow!("cancelled while connecting to {address}"));
             }
+        };
+        match opened {
+            Ok(channel) => return Ok(channel),
+            Err(e) => warn!("{INNER_NAME}: {e:#}; falling back to the GATT socket"),
         }
     }
 

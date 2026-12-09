@@ -60,14 +60,55 @@ static NAME_ADDRESSES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Vec<
 /// Linux only, because only there does the send path open that channel - see
 /// `blea_l2cap`.
 #[cfg(target_os = "linux")]
-static PEER_PSMS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, u16>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static PEER_PSMS: std::sync::Mutex<PeerPsms> = std::sync::Mutex::new(PeerPsms::new());
+
+/// Most channels remembered at once.
+///
+/// The names are whatever nearby devices advertise, to anyone and before any
+/// authentication, so one device making names up must not be able to grow the
+/// list without end. Far more than the phones in range of one scan; a real one
+/// pushed out by invented names is sent to over the GATT socket instead.
+#[cfg(target_os = "linux")]
+const MAX_PEER_PSMS: usize = 64;
+
+/// Device names and their channels, oldest first, never more than
+/// `MAX_PEER_PSMS` of them.
+#[cfg(target_os = "linux")]
+struct PeerPsms(std::collections::VecDeque<(String, u16)>);
+
+#[cfg(target_os = "linux")]
+impl PeerPsms {
+    const fn new() -> Self {
+        Self(std::collections::VecDeque::new())
+    }
+
+    /// Record the channel `name` advertises now, dropping the one recorded
+    /// longest ago when the list is full.
+    fn remember(&mut self, name: String, psm: u16) {
+        self.0.retain(|(known, _)| *known != name);
+        if self.0.len() >= MAX_PEER_PSMS {
+            self.0.pop_front();
+        }
+        self.0.push_back((name, psm));
+    }
+
+    fn get(&self, name: &str) -> Option<u16> {
+        self.0
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, psm)| *psm)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
 
 /// The L2CAP channel advertised by the device listed at `address`, if any.
 #[cfg(target_os = "linux")]
 pub fn discovered_psm(address: &str) -> Option<u16> {
     let name = name_for_address(address)?;
-    PEER_PSMS.lock().ok().and_then(|p| p.get(&name).copied())
+    PEER_PSMS.lock().ok().and_then(|p| p.get(&name))
 }
 
 /// Record a peripheral under `name`, and repoint every address previously seen
@@ -881,7 +922,7 @@ impl BleDiscovery {
                                         if let (Some(psm), Ok(mut psms)) =
                                             (header.psm, PEER_PSMS.lock())
                                         {
-                                            psms.insert(name.clone(), psm);
+                                            psms.remember(name.clone(), psm);
                                         }
                                         list_peer(
                                             &sender,
@@ -934,7 +975,7 @@ impl BleDiscovery {
                                     .and_then(super::ble_receiver::advertised_psm),
                                 PEER_PSMS.lock(),
                             ) {
-                                psms.insert(name.clone(), psm);
+                                psms.remember(name.clone(), psm);
                             }
                             list_peer(&self.sender, name, p.device_type, &address, &peripheral)
                         }
@@ -1003,5 +1044,30 @@ impl BleDiscovery {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{PeerPsms, MAX_PEER_PSMS};
+
+    #[test]
+    fn peer_psms_stay_bounded_and_drop_the_oldest() {
+        let mut psms = PeerPsms::new();
+        for n in 0..=MAX_PEER_PSMS {
+            psms.remember(format!("invented {n}"), 0x0080);
+        }
+        assert_eq!(psms.0.len(), MAX_PEER_PSMS);
+        assert_eq!(psms.get("invented 0"), None);
+        assert_eq!(psms.get("invented 1"), Some(0x0080));
+    }
+
+    #[test]
+    fn a_name_seen_again_keeps_one_entry_with_the_new_channel() {
+        let mut psms = PeerPsms::new();
+        psms.remember("Pixel".to_string(), 0x0081);
+        psms.remember("Pixel".to_string(), 0x0083);
+        assert_eq!(psms.0.len(), 1);
+        assert_eq!(psms.get("Pixel"), Some(0x0083));
     }
 }
