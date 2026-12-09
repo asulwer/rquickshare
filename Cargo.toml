@@ -2,6 +2,15 @@
 members = ["core_lib", "app/main/src-tauri"]
 resolver = "2"
 
+# btleplug 0.13.5 with one fix to its BlueZ backend, from our fork until a
+# release carries it (deviceplug/btleplug#511). It kept a single service per
+# UUID, and a phone running Quick Share exposes two under 0xFEF3 (advertisement
+# slots in one, the Nearby socket in the other). Whichever BlueZ listed first
+# was lost, so reading a phone's name and opening a socket to it each failed
+# about half the time on Linux. Remove this once btleplug releases the fix.
+[patch.crates-io]
+btleplug = { git = "https://github.com/Openanonwriter/btleplug", rev = "1305ef717896a8333fc5c4b1de8a71f4c0c7bd90" }
+
 # Single source of truth for the version. Both crates inherit it via
 # `version.workspace = true`, and tauri.conf.json reads it from
 # app/main/src-tauri/Cargo.toml.
