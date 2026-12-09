@@ -18,6 +18,8 @@
 //! Phones still advertise in the fast form, so its parser stays for the send
 //! path. Layouts are from google/nearby `connections/implementation/mediums/ble`.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use sha2::{Digest, Sha256};
 
 /// Largest Weave message we reassemble: the biggest frame the stack accepts
@@ -319,6 +321,80 @@ pub fn parse_peer_advertisement(adv: &[u8]) -> Option<PeerAdvertisement> {
     }
 }
 
+/// What a peer's `BleAdvertisementHeader` says about reading and reaching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdvertisementHeader {
+    /// How many GATT slots hold the peer's advertisements.
+    pub slots: u8,
+    /// The L2CAP channel the peer takes Nearby connections on, if it has one.
+    pub psm: Option<u16>,
+}
+
+/// The LE dynamic PSM range. A peer names the channel to connect to, and
+/// nothing it could say should point us at a fixed, assigned one.
+pub(crate) const LE_DYNAMIC_PSMS: std::ops::RangeInclusive<u16> = 0x0080..=0x00ff;
+
+/// A peer's `BleAdvertisementHeader`, if its bloom filter says one of its slots
+/// is NearbySharing.
+///
+/// The third form a receiver advertises in, next to fast and full: only the
+/// header `build_advertisement_header` builds, with every advertisement behind
+/// GATT. A Pixel showing its receive screen sends this ("Regular Header
+/// Advertised : true, Fast Advertised : false" in its log) with one slot per
+/// service it advertises, so NearbySharing need not be slot 0 - hence the count
+/// rather than a yes or no.
+///
+/// Android puts the header on air as unpadded URL-safe Base64, 23 characters
+/// for its 17 bytes. We send the bytes raw, which Android also accepts. Headers
+/// from before the PSM was added are 15 bytes; a PSM of 0 means no L2CAP.
+///
+/// A bloom filter matches by accident now and then, so `Some` means "worth
+/// reading", not "is a Quick Share receiver". The full advertisement read from
+/// GATT decides that.
+pub fn parse_advertisement_header(adv: &[u8]) -> Option<AdvertisementHeader> {
+    const WITHOUT_PSM: usize = 15;
+    const WITH_PSM: usize = 17;
+
+    let decoded;
+    let raw: &[u8] = if matches!(adv.len(), WITHOUT_PSM | WITH_PSM) {
+        adv
+    } else {
+        decoded = URL_SAFE_NO_PAD.decode(adv).ok()?;
+        &decoded
+    };
+    if !matches!(raw.len(), WITHOUT_PSM | WITH_PSM) {
+        return None;
+    }
+
+    // `[version(3) | extended(1) | num_slots(4)]`. Version 2 is the only layout
+    // this was checked against.
+    let first = *raw.first()?;
+    if first >> 5 != 2 {
+        return None;
+    }
+    let slots = first & 0x0f;
+    if slots == 0 {
+        return None;
+    }
+
+    // Every bit NearbySharing sets has to be set. Other services add their own.
+    let filter = raw.get(1..11)?;
+    let ours = NEARBY_SHARING_BLOOM_FILTER
+        .iter()
+        .zip(filter)
+        .all(|(want, have)| have & want == *want);
+    if !ours {
+        return None;
+    }
+
+    // Big-endian, after the 4-byte advertisement hash.
+    let psm = raw
+        .get(15..17)
+        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+        .filter(|psm| LE_DYNAMIC_PSMS.contains(psm));
+    Some(AdvertisementHeader { slots, psm })
+}
+
 /// Fast layer 2: `[0x4A][layer3][device_token(2)]`, where layer 3 is
 /// `[0x23][endpoint_id(4)][info_len][endpoint_info]`. No service_id_hash and no
 /// name, so identification rests on the version/pcp bytes.
@@ -395,6 +471,83 @@ mod tests {
         assert_eq!(header[1..11], NEARBY_SHARING_BLOOM_FILTER);
         assert_eq!(header[11..15], sha256_prefix(&full, 4)[..]);
         assert_eq!(header[15..], [0, 0]);
+    }
+
+    /// What a Pixel 11 on GMS 26.45 broadcast under 0xFEF3 with its Quick Share
+    /// receive screen open: a five-slot header as unpadded URL-safe Base64.
+    const PIXEL_HEADER: &[u8] = b"RaADABQCAAADQACFLVg-AIA";
+
+    #[test]
+    fn base64_header_from_a_phone_parses() {
+        assert_eq!(
+            parse_advertisement_header(PIXEL_HEADER),
+            Some(AdvertisementHeader {
+                slots: 5,
+                psm: Some(0x0080)
+            })
+        );
+        // It starts with 'R', whose bit 1 is set, so the fast parser gets it
+        // first and has to turn it down rather than misread it.
+        assert!(parse_peer_advertisement(PIXEL_HEADER).is_none());
+    }
+
+    #[test]
+    fn our_own_raw_header_parses() {
+        let full = build_full_receiver_advertisement(b"NX8G", 3, "fedora");
+        let header = build_advertisement_header(&full);
+        // With no L2CAP channel to offer, the PSM on the air is 0.
+        let no_l2cap = Some(AdvertisementHeader {
+            slots: 1,
+            psm: None,
+        });
+        assert_eq!(parse_advertisement_header(&header), no_l2cap);
+        // Without the PSM, as older peers send it.
+        assert_eq!(parse_advertisement_header(&header[..15]), no_l2cap);
+    }
+
+    #[test]
+    fn header_for_another_service_is_not_ours() {
+        // The right version and slot count, but none of our bloom filter bits.
+        let mut header = vec![(2u8 << 5) | 1];
+        header.extend_from_slice(&[0u8; 16]);
+        assert_eq!(parse_advertisement_header(&header), None);
+
+        // Not a header at all: the fast form, garbage, and nothing.
+        assert_eq!(
+            parse_advertisement_header(&phone_fast_advertisement()),
+            None
+        );
+        assert_eq!(parse_advertisement_header(b"not base64 !!"), None);
+        assert_eq!(parse_advertisement_header(&[]), None);
+    }
+
+    #[test]
+    fn header_psm_outside_the_dynamic_range_is_ignored() {
+        let full = build_full_receiver_advertisement(b"NX8G", 3, "fedora");
+        let mut header = build_advertisement_header(&full);
+        // 0x0025 is an assigned PSM; 0x0100 is past the LE range.
+        for psm in [0x0025u16, 0x0100] {
+            header[15..].copy_from_slice(&psm.to_be_bytes());
+            assert_eq!(
+                parse_advertisement_header(&header).map(|h| h.psm),
+                Some(None)
+            );
+        }
+        header[15..].copy_from_slice(&0x00ffu16.to_be_bytes());
+        assert_eq!(
+            parse_advertisement_header(&header).map(|h| h.psm),
+            Some(Some(0x00ff))
+        );
+    }
+
+    #[test]
+    fn header_with_an_unknown_version_or_no_slots_is_refused() {
+        let full = build_full_receiver_advertisement(b"NX8G", 3, "fedora");
+        let mut header = build_advertisement_header(&full);
+        header[0] = (3u8 << 5) | 1;
+        assert_eq!(parse_advertisement_header(&header), None);
+        header[0] = 2u8 << 5;
+        assert_eq!(parse_advertisement_header(&header), None);
     }
 
     #[test]
