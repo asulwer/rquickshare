@@ -119,9 +119,11 @@ pub struct BleChannel {
     /// Where the upgrade listener delivers the socket the peer connected on.
     #[cfg(target_os = "windows")]
     pub upgrade_tx: tokio::sync::mpsc::UnboundedSender<tokio::net::TcpStream>,
-    /// Signals that the old channel is released and the stream may move.
+    /// Signals that the old channel is released and the stream may move, with
+    /// how many bytes the sender had written by then: all of them go out over
+    /// BLE before the move.
     #[cfg(target_os = "windows")]
-    pub switch_tx: tokio::sync::mpsc::UnboundedSender<()>,
+    pub switch_tx: tokio::sync::mpsc::UnboundedSender<u64>,
     /// Fired once the upgraded socket is actually spliced in.
     ///
     /// The sender must not write payload between asking for the switch and this
@@ -306,7 +308,7 @@ pub async fn open(peripheral: Peripheral) -> Result<BleChannel, anyhow::Error> {
 
     let (upgrade_tx, mut upgrade_rx) =
         tokio::sync::mpsc::unbounded_channel::<tokio::net::TcpStream>();
-    let (switch_tx, mut switch_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (switch_tx, mut switch_rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
     let switched = std::sync::Arc::new(tokio::sync::Notify::new());
     let pump_switched = switched.clone();
 
@@ -325,6 +327,9 @@ pub async fn open(peripheral: Peripheral) -> Result<BleChannel, anyhow::Error> {
         let max_payload = (packet_size as usize).saturating_sub(1).max(1);
         let mut hash = NEARBY_SHARING_HASH;
         let mut pending: Vec<u8> = Vec::new();
+        // Bytes taken off the duplex so far, to match against what the sender
+        // says it wrote when it asks for the switch.
+        let mut taken: u64 = 0;
         let mut acc: Vec<u8> = Vec::new();
         // The peer's Weave counter, so a dropped packet is caught rather than
         // spliced silently into the middle of a reassembled frame. The peer's
@@ -368,6 +373,7 @@ pub async fn open(peripheral: Peripheral) -> Result<BleChannel, anyhow::Error> {
                             Ok(0) | Err(_) => break,
                             Ok(n) => n,
                         };
+                        taken += n as u64;
                         pending.extend_from_slice(&buf[..n]);
 
                         // Keep transmitting even once the upgraded socket is in
@@ -389,51 +395,11 @@ pub async fn open(peripheral: Peripheral) -> Result<BleChannel, anyhow::Error> {
                         // Send whole frames only. Nothing is read while a frame is
                         // going out, because send_weave awaits each acknowledged
                         // write - that is the backpressure.
-                        while pending.len() >= 4 {
-                            let len = u32::from_be_bytes(
-                                [pending[0], pending[1], pending[2], pending[3]],
-                            ) as usize;
-                            if len == 0 || len > SANE_FRAME_LENGTH {
-                                warn!("{INNER_NAME}: refusing insane outbound frame length {len}");
-                                return;
-                            }
-                            if pending.len() < 4 + len {
-                                break;
-                            }
-
-                            let mut msg = Vec::with_capacity(3 + 4 + len);
-                            msg.extend_from_slice(&hash);
-                            msg.extend_from_slice(&pending[..4 + len]);
-                            pending.drain(..4 + len);
-
-                            // One log line per multiplex message actually emitted,
-                            // with the counter it goes out under and how many Weave
-                            // packets it will take.
-                            //
-                            // The peer discarded a frame with "invalid tag (zero)",
-                            // and the only zero bytes this side emits are the
-                            // four-byte length prefix - so at that moment the peer
-                            // was reading our prefix as frame content, four bytes
-                            // out of step. Whether that is one message emitted as
-                            // two, two merged into one, or a lost packet cannot be
-                            // told from the duplex side alone; this counts what
-                            // leaves, so it can be matched against what the peer
-                            // reads.
-                            trace!(
-                                "{INNER_NAME}: mux out: {} B total, declared len {len}, counter {}, \
-                                 {} packet(s), beginning {:02x?}",
-                                msg.len(),
-                                counter,
-                                msg.len().div_ceil(max_payload),
-                                &msg[..msg.len().min(16)]
-                            );
-
-                            if let Err(e) = send_weave(
-                                &peripheral, &client_tx, &msg, &mut counter, max_payload,
-                            ).await {
-                                warn!("{INNER_NAME}: weave send failed: {e}");
-                                return;
-                            }
+                        if let Err(e) = send_whole_frames(
+                            &peripheral, &client_tx, &mut pending, &hash, &mut counter, max_payload,
+                        ).await {
+                            warn!("{INNER_NAME}: {e:#}");
+                            return;
                         }
                     }
 
@@ -568,34 +534,60 @@ pub async fn open(peripheral: Peripheral) -> Result<BleChannel, anyhow::Error> {
                     }
 
                     // The old channel has been released.
-                    Some(_) = switch_rx.recv() => {
+                    Some(written) = switch_rx.recv() => {
                         // The socket is sent before the switch is asked for, but
                         // `select!` may pick the switch first when both are ready,
                         // so take it from its channel here if it is waiting.
                         match upgraded.take().or_else(|| upgrade_rx.try_recv().ok()) {
                             Some(mut sock) => {
-                                info!("{INNER_NAME}: switching the stream onto the upgraded socket");
-
-                                // Carry anything half-read across.
+                                // Finish the old channel before leaving it.
                                 //
-                                // `pending` holds bytes taken off the duplex that
-                                // have not yet formed a whole frame. Dropping them
-                                // here loses the middle of the stream: the peer sits
-                                // waiting for the rest of a frame that no longer
-                                // exists, which is a transfer that stalls partway
-                                // with the sender believing it sent everything.
-                                if !pending.is_empty() {
+                                // Everything the sender wrote before asking for the
+                                // switch - our SAFE_TO_CLOSE last - was framed and
+                                // encrypted for BLE, and the peer reads it there.
+                                // Moving what was still queued onto the upgraded
+                                // socket put encrypted frames on a channel the peer
+                                // runs unencrypted, and it dropped them: the file
+                                // arrived at full size with a hole where those
+                                // chunks belonged (16 KB of a 180 KB JPEG, measured
+                                // 2026-12-15). The sender writes nothing more until
+                                // `switched` fires, so the count it sent is exactly
+                                // what belongs here.
+                                let left = written.saturating_sub(taken) + pending.len() as u64;
+                                if left > 0 {
                                     info!(
-                                        "{INNER_NAME}: carrying {} B of partial frame onto the \
-                                         upgraded socket",
-                                        pending.len()
+                                        "{INNER_NAME}: sending the last {left} B over BLE before \
+                                         switching"
                                     );
-                                    if let Err(e) = sock.write_all(&pending).await {
-                                        warn!("{INNER_NAME}: could not carry the partial frame: {e}");
+                                }
+                                while taken < written {
+                                    let mut buf = [0u8; 8192];
+                                    let n = match far_rd.read(&mut buf).await {
+                                        Ok(0) | Err(_) => return,
+                                        Ok(n) => n,
+                                    };
+                                    taken += n as u64;
+                                    pending.extend_from_slice(&buf[..n]);
+                                    if let Err(e) = send_whole_frames(
+                                        &peripheral, &client_tx, &mut pending, &hash, &mut counter,
+                                        max_payload,
+                                    ).await {
+                                        warn!("{INNER_NAME}: {e:#}");
                                         return;
                                     }
-                                    pending.clear();
                                 }
+                                // The sender writes whole frames, so none is left
+                                // half-taken once its count is reached.
+                                if !pending.is_empty() {
+                                    warn!(
+                                        "{INNER_NAME}: {} B of a frame left over at the switch; \
+                                         ending the transfer",
+                                        pending.len()
+                                    );
+                                    return;
+                                }
+
+                                info!("{INNER_NAME}: switching the stream onto the upgraded socket");
 
                                 // Close the multiplex *service channel*, and only
                                 // that. The GATT link stays up.
@@ -712,6 +704,66 @@ pub async fn open(peripheral: Peripheral) -> Result<BleChannel, anyhow::Error> {
     })
 }
 
+/// The first whole length-prefixed frame at the front of `pending`, taken off
+/// it, or `None` while only part of one has arrived.
+fn take_frame(pending: &mut Vec<u8>) -> Result<Option<Vec<u8>>, anyhow::Error> {
+    let Some(prefix) = pending.first_chunk::<4>() else {
+        return Ok(None);
+    };
+    let len = u32::from_be_bytes(*prefix) as usize;
+    if len == 0 || len > SANE_FRAME_LENGTH {
+        return Err(anyhow::anyhow!(
+            "refusing insane outbound frame length {len}"
+        ));
+    }
+    if pending.len() < 4 + len {
+        return Ok(None);
+    }
+    Ok(Some(pending.drain(..4 + len).collect()))
+}
+
+/// Send every whole frame in `pending` to the peer as one multiplex message
+/// each, leaving a frame that has only partly arrived for later.
+async fn send_whole_frames(
+    peripheral: &Peripheral,
+    client_tx: &Characteristic,
+    pending: &mut Vec<u8>,
+    hash: &[u8; 3],
+    counter: &mut u8,
+    max_payload: usize,
+) -> Result<(), anyhow::Error> {
+    while let Some(frame) = take_frame(pending)? {
+        let mut msg = Vec::with_capacity(hash.len() + frame.len());
+        msg.extend_from_slice(hash);
+        msg.extend_from_slice(&frame);
+
+        // One log line per multiplex message actually emitted, with the counter
+        // it goes out under and how many Weave packets it will take.
+        //
+        // The peer discarded a frame with "invalid tag (zero)", and the only
+        // zero bytes this side emits are the four-byte length prefix - so at
+        // that moment the peer was reading our prefix as frame content, four
+        // bytes out of step. Whether that is one message emitted as two, two
+        // merged into one, or a lost packet cannot be told from the duplex side
+        // alone; this counts what leaves, so it can be matched against what the
+        // peer reads.
+        trace!(
+            "{INNER_NAME}: mux out: {} B total, declared len {}, counter {}, {} packet(s), \
+             beginning {:02x?}",
+            msg.len(),
+            frame.len() - 4,
+            counter,
+            msg.len().div_ceil(max_payload),
+            &msg[..msg.len().min(16)]
+        );
+
+        send_weave(peripheral, client_tx, &msg, counter, max_payload)
+            .await
+            .map_err(|e| e.context("weave send failed"))?;
+    }
+    Ok(())
+}
+
 /// Fragment `bytes` into Weave data packets and write them to the peer.
 ///
 /// Header: `(counter << 4) | (first << 3) | (last << 2)`, the counter shared
@@ -764,6 +816,43 @@ async fn send_weave(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn framed(body: &[u8]) -> Vec<u8> {
+        let mut out = (body.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn takes_whole_frames_in_order_and_leaves_a_partial_one() {
+        let mut pending = framed(b"first");
+        pending.extend_from_slice(&framed(b"second"));
+        let third = framed(b"third");
+        pending.extend_from_slice(&third[..6]);
+
+        assert_eq!(take_frame(&mut pending).unwrap(), Some(framed(b"first")));
+        assert_eq!(take_frame(&mut pending).unwrap(), Some(framed(b"second")));
+        assert_eq!(take_frame(&mut pending).unwrap(), None);
+        assert_eq!(pending, third[..6]);
+
+        pending.extend_from_slice(&third[6..]);
+        assert_eq!(take_frame(&mut pending).unwrap(), Some(third));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn waits_for_the_length_prefix() {
+        let mut pending = vec![0, 0];
+        assert_eq!(take_frame(&mut pending).unwrap(), None);
+        assert_eq!(pending, [0, 0]);
+    }
+
+    #[test]
+    fn refuses_an_empty_or_oversized_frame() {
+        assert!(take_frame(&mut vec![0, 0, 0, 0]).is_err());
+        let too_long = (SANE_FRAME_LENGTH as u32 + 1).to_be_bytes().to_vec();
+        assert!(take_frame(&mut too_long.clone()).is_err());
+    }
 
     #[test]
     fn reads_the_hash_a_multiplex_response_assigns() {

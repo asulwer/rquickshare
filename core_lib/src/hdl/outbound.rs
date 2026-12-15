@@ -221,8 +221,13 @@ pub struct OutboundRequest<S> {
     /// and the only one slow enough to need to.
     #[cfg(all(feature = "experimental", target_os = "windows"))]
     upgrade_tx: Option<tokio::sync::mpsc::UnboundedSender<tokio::net::TcpStream>>,
+    /// Carries how many bytes we have written to the transport, so it can
+    /// send all of them over the old channel before moving to the new one.
     #[cfg(all(feature = "experimental", target_os = "windows"))]
-    switch_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    switch_tx: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
+    /// Bytes written to the transport so far, length prefixes included.
+    #[cfg(all(feature = "experimental", target_os = "windows"))]
+    written: u64,
     /// Fired by the transport once the upgraded socket is spliced in. Payload
     /// must not be written between requesting the switch and this.
     #[cfg(all(feature = "experimental", target_os = "windows"))]
@@ -335,6 +340,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> OutboundRequest<S> {
             #[cfg(all(feature = "experimental", target_os = "windows"))]
             switch_tx: None,
             #[cfg(all(feature = "experimental", target_os = "windows"))]
+            written: 0,
+            #[cfg(all(feature = "experimental", target_os = "windows"))]
             switched: None,
             #[cfg(all(feature = "experimental", target_os = "windows"))]
             upgraded: false,
@@ -362,7 +369,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> OutboundRequest<S> {
     pub fn set_upgrade_sinks(
         &mut self,
         upgrade_tx: tokio::sync::mpsc::UnboundedSender<tokio::net::TcpStream>,
-        switch_tx: tokio::sync::mpsc::UnboundedSender<()>,
+        switch_tx: tokio::sync::mpsc::UnboundedSender<u64>,
         switched: std::sync::Arc<tokio::sync::Notify>,
     ) {
         self.upgrade_tx = Some(upgrade_tx);
@@ -2308,8 +2315,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> OutboundRequest<S> {
             w.enable();
         }
 
+        // Everything written so far, SAFE_TO_CLOSE last, belongs to the old
+        // channel. The transport sends all of it there before it moves, and
+        // nothing more is written until it has.
         if let Some(tx) = &self.switch_tx {
-            let _ = tx.send(());
+            if tx.send(self.written).is_err() {
+                warn!("Bandwidth upgrade: the transport has already stopped");
+            }
         }
 
         // Wait for the transport to report the socket spliced. No deadline.
@@ -2491,6 +2503,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> OutboundRequest<S> {
 
         self.socket.write_all(&prefixed_length).await?;
         self.socket.flush().await?;
+        #[cfg(all(feature = "experimental", target_os = "windows"))]
+        {
+            self.written += prefixed_length.len() as u64;
+        }
 
         Ok(())
     }
