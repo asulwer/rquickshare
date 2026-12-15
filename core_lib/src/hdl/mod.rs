@@ -40,7 +40,9 @@ pub use blea_recv_win::*;
 #[cfg(feature = "experimental")]
 mod ble_receiver;
 #[cfg(feature = "experimental")]
-pub use ble_receiver::{parse_full_advertisement, parse_peer_advertisement};
+pub use ble_receiver::{
+    parse_advertisement_header, parse_full_advertisement, parse_peer_advertisement,
+};
 // Reads the negotiated ATT MTU, which btleplug does not expose. Windows-only
 // because it goes to WinRT for it; the send path falls back to a conservative
 // packet size everywhere else.
