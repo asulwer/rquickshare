@@ -490,8 +490,9 @@ dependencies = [
 
 [[package]]
 name = "btleplug"
-version = "0.13.5"
-source = "git+https://github.com/Openanonwriter/btleplug?rev=1305ef717896a8333fc5c4b1de8a71f4c0c7bd90#1305ef717896a8333fc5c4b1de8a71f4c0c7bd90"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ee26ea2b65ff72e3acc97e323e9466f0d99154bf17f83f1cfab9ae5a5d40bc3"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",

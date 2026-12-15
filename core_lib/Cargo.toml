@@ -51,7 +51,7 @@ aes = "0.9"
 aes-gcm = "0.11"
 anyhow = "1.0.104"
 base64 = "0.23"
-btleplug = { version = "0.13", optional = true }
+btleplug = { version = "0.13.6", optional = true }
 bytes = "1.12"
 directories = "6.0"
 futures = "0.3.34"
