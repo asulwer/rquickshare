@@ -131,13 +131,14 @@ fn classify_accept_error(e: &std::io::Error) -> AcceptError {
 }
 
 /// What the BLE send path hands `drive_outbound` so a transfer can move onto
-/// WiFi: where the upgraded socket arrives, the release signal, and the splice
-/// notification. Only Windows can join the phone's hotspot, so elsewhere the
-/// type has no values and a send always stays on the transport it started on.
+/// WiFi: where the upgraded socket arrives, the release signal (carrying how
+/// many bytes were written by then), and the splice notification. Only Windows
+/// can join the phone's hotspot, so elsewhere the type has no values and a send
+/// always stays on the transport it started on.
 #[cfg(all(feature = "experimental", target_os = "windows"))]
 type UpgradeSinks = (
     tokio::sync::mpsc::UnboundedSender<tokio::net::TcpStream>,
-    tokio::sync::mpsc::UnboundedSender<()>,
+    tokio::sync::mpsc::UnboundedSender<u64>,
     std::sync::Arc<tokio::sync::Notify>,
 );
 #[cfg(not(all(feature = "experimental", target_os = "windows")))]
