@@ -26,6 +26,7 @@ on:
         default: true
       # One box per OS, so a release can go out without one whose runners
       # won't come (macos-latest has sat queued until GitHub gave up on it).
+      # macOS is unticked by default for that reason: tick it to ship a .dmg.
       linux:
         description: Build the Linux installers (.deb, .rpm).
         type: boolean
@@ -37,7 +38,7 @@ on:
       macos:
         description: Build the macOS installer (.dmg, Apple Silicon).
         type: boolean
-        default: true
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
