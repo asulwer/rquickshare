@@ -1,40 +1,78 @@
-# Proves the app still bundles on every supported OS. Correctness lives in
-# check.yml, so nothing here gates on tests and nothing gates on anything else.
+# Proves the app still bundles. Correctness lives in check.yml, so nothing here
+# gates on tests and nothing gates on anything else.
+#
+# Linux and Windows build every time. macOS builds only when asked for: GitHub
+# often has no Apple Silicon runner to give, and a job left waiting for one holds
+# the whole run open until it is cancelled. Ask for it with the "macos" label on
+# a pull request, or with the macOS box under Actions > Build > Run workflow.
 name: Build
 
 on:
   push:
     branches: [ "master" ]
   pull_request:
+    # `labeled` so that adding the macos label builds macOS at once.
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build the macOS bundle.
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Any other label added to a pull request starts a run that does nothing (see
+  # `plan`). It gets a group of its own, so it does not cancel the real build.
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
+    github.event.action == 'labeled' && github.event.label.name != 'macos'
+    && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    # A label other than macos changes nothing about the build.
+    if: github.event.action != 'labeled' || github.event.label.name == 'macos'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        name: Pick the OSes to build
+        env:
+          MACOS: >-
+            ${{ inputs.macos == true
+            || contains(github.event.pull_request.labels.*.name, 'macos') }}
+        run: |
+          # Only the .deb. This workflow proves the app still packages; one
+          # Linux format shows that as well as three. The AppImage step bundles
+          # all of WebKitGTK and GTK around an unstripped debug binary and
+          # compresses it - most of the Linux job's time. release.yml builds
+          # .deb and .rpm for releases.
+          entries=('{"os":"ubuntu-24.04","bundles":"deb"}')
+          # Only the -setup.exe, the one installer release.yml ships.
+          entries+=('{"os":"windows-latest","bundles":"nsis"}')
+          if [ "$MACOS" = "true" ]; then
+            # Apple Silicon. macos-13 (the Intel image) was retired: its jobs
+            # sat queued for 24h and were cancelled, never running. No
+            # `bundles`, so Tauri builds every macOS format.
+            entries+=('{"os":"macos-latest"}')
+          fi
+          matrix="{\"include\":[$(IFS=,; echo "${entries[*]}")]}"
+          echo "matrix ${matrix}"
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
   build_tauri:
+    needs: plan
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            # Only the .deb. This workflow proves the app still packages; one
-            # Linux format shows that as well as three. The AppImage step bundles
-            # all of WebKitGTK and GTK around an unstripped debug binary and
-            # compresses it - most of the Linux job's time. release.yml builds
-            # .deb and .rpm for releases.
-            bundles: deb
-          # Apple Silicon. macos-13 (the Intel image) was retired: its jobs sat
-          # queued for 24h and were cancelled, never running.
-          - os: macos-latest
-          # Only the -setup.exe, the one installer release.yml ships.
-          - os: windows-latest
-            bundles: nsis
+      # The OSes `plan` picked.
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       TARGET_PATH: app/main
       # The repo is a Cargo workspace, so build output lands in the root
