@@ -46,6 +46,12 @@ jobs:
           pipx run --spec "git+https://github.com/flatpak/flatpak-builder-tools.git@${BUILDER_TOOLS_REV}#subdirectory=node" \
             flatpak-node-generator pnpm app/main/pnpm-lock.yaml \
             --pnpm-store-version v11 -o flatpak/node-sources.json
+          # The generator adds Electron's release zips (about 100 MB each) for
+          # Electron's install script, which only @vue/devtools pulls in. The
+          # build runs no install scripts, so they would be fetched for nothing.
+          jq '[.[] | select((.url // "") | startswith("https://github.com/electron/electron/releases/") | not)]' \
+            flatpak/node-sources.json > "$RUNNER_TEMP/node-sources.json"
+          mv "$RUNNER_TEMP/node-sources.json" flatpak/node-sources.json
 
       - name: Summarize the sources
         run: |
@@ -100,10 +106,11 @@ jobs:
             org.gnome.Platform//51 org.gnome.Sdk//51 org.flatpak.Builder
 
       - name: Lint the manifest
-        # The same checks Flathub runs on a submission.
+        # The same checks Flathub runs on a submission. The linter runs
+        # flatpak-builder, which needs to write its state in the checkout.
         run: |
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
-            manifest flatpak/io.github.asulwer.rquickshare.yml
+          flatpak run --filesystem="$PWD" --command=flatpak-builder-lint \
+            org.flatpak.Builder manifest flatpak/io.github.asulwer.rquickshare.yml
 
       - id: build
         # After a failed manifest lint too, so one run shows every problem.
@@ -121,7 +128,8 @@ jobs:
         # The exported metainfo, desktop file, icons and permissions.
         if: always() && steps.build.outcome == 'success'
         run: |
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo repo
+          flatpak run --filesystem="$PWD" --command=flatpak-builder-lint \
+            org.flatpak.Builder repo repo
 
       - name: Install the bundle and check its libraries resolve
         # A missing library only shows when the app starts, which needs a
