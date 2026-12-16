@@ -107,9 +107,14 @@ jobs:
 
       - name: Lint the manifest
         # The same checks Flathub runs on a submission. The linter runs
-        # flatpak-builder, which needs to write its state in the checkout.
+        # flatpak-builder, which writes its state next to the manifest. The
+        # checkout belongs to the runner's user, and root inside the linter's
+        # sandbox can't override that, so it lints a copy root owns.
         run: |
-          flatpak run --filesystem="$PWD" --command=flatpak-builder-lint \
+          mkdir -p /srv/lint
+          cp -r flatpak /srv/lint/
+          cd /srv/lint
+          flatpak run --filesystem=/srv/lint --command=flatpak-builder-lint \
             org.flatpak.Builder manifest flatpak/io.github.asulwer.rquickshare.yml
 
       - id: build
@@ -123,6 +128,10 @@ jobs:
           # The cache only saves the tray library modules: the app module's
           # source is the checkout, so it rebuilds on every run.
           cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', '.gitmodules') }}
+          # What Flathub's build does: screenshots are copied into the repo
+          # and the metainfo points at Flathub's mirror. The build lint
+          # requires it.
+          mirror-screenshots-url: https://dl.flathub.org/media
 
       - name: Lint the build
         # The exported metainfo, desktop file, icons and permissions.
