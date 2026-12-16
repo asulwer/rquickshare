@@ -132,7 +132,7 @@ jobs:
               echo "::error::the binary links a library the sandbox lacks"
               exit 1
             fi
-            # Loaded with dlopen, so ldd doesn't list it.
+            # Loaded with dlopen, so ldd does not list it.
             ls -l /app/lib/libayatana-appindicator3.so.1
           '
 
