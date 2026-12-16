@@ -74,7 +74,9 @@ modules:
   - name: rquickshare
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
+      # pnpm/ is the pnpm binary from the sources below; Tauri's
+      # beforeBuildCommand calls it by name.
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin:/run/build/rquickshare/pnpm
       env:
         # cargo-sources.json vendors the crates under cargo/ and writes the
         # config that points Cargo at them.
@@ -111,22 +113,20 @@ modules:
         only-arches:
           - aarch64
     build-commands:
-      # Fails early, and clearly, if the protoc module above didn't install.
-      - protoc --version
       # node-sources.json fills this store. No install scripts: the build needs
       # none, and some (Electron, behind @vue/devtools) would try to download.
       - >-
-        pnpm/pnpm install --dir app/main --offline --frozen-lockfile
+        pnpm install --dir app/main --offline --frozen-lockfile
         --trust-lockfile --ignore-scripts
         --store-dir "$PWD/flatpak-node/pnpm-store"
-      - pnpm/pnpm --dir app/main run vite:build
-      # What `tauri build` does without bundling: the default custom-protocol
-      # feature embeds app/main/dist in the binary.
-      - cargo --offline build --release --locked -p rquickshare
-      - install -Dm755 target/release/rquickshare /app/bin/rquickshare
-      - install -Dm644 flatpak/io.github.asulwer.rquickshare.desktop /app/share/applications/io.github.asulwer.rquickshare.desktop
-      - install -Dm644 flatpak/io.github.asulwer.rquickshare.metainfo.xml /app/share/metainfo/io.github.asulwer.rquickshare.metainfo.xml
-      - install -Dm644 app/main/src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/io.github.asulwer.rquickshare.png
-      - install -Dm644 app/main/src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.asulwer.rquickshare.png
-      - install -Dm644 app/main/src-tauri/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/io.github.asulwer.rquickshare.png
-      - install -Dm644 app/main/src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.asulwer.rquickshare.png
+      # The same build as the .deb and .rpm, minus Tauri's bundling.
+      - pnpm --dir app/main tauri build --no-bundle -- --locked
+      - install -Dm755 -t /app/bin target/release/rquickshare
+      - install -Dm644 -t /app/share/applications flatpak/${FLATPAK_ID}.desktop
+      - install -Dm644 -t /app/share/metainfo flatpak/${FLATPAK_ID}.metainfo.xml
+      # Tauri's icons, renamed to the app ID under their pixel sizes.
+      - >-
+        for icon in 32x32:32x32 128x128:128x128 128x128@2x:256x256 icon:512x512; do
+        install -Dm644 "app/main/src-tauri/icons/${icon%%:*}.png"
+        "/app/share/icons/hicolor/${icon#*:}/apps/${FLATPAK_ID}.png";
+        done

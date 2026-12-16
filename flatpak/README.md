@@ -28,7 +28,7 @@ the repo root:
 ```sh
 git submodule update --init flatpak/shared-modules
 flatpak-builder --user --install --force-clean --install-deps-from=flathub \
-  build-dir flatpak/io.github.asulwer.rquickshare.yml
+  flatpak_app flatpak/io.github.asulwer.rquickshare.yml
 ```
 
 ## Submitting to Flathub
