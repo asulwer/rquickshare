@@ -86,10 +86,15 @@ jobs:
         # The image ships a GNOME SDK that falls behind Flathub's, and
         # updating it in place fails with "Invalid cross-device link": its files
         # sit in the image's read-only overlayfs layers. A user installation on
-        # the runner's own disk gets a current copy instead.
+        # the runner's own disk gets a current copy instead. The system
+        # installation, where the image's copy is, moves to an empty folder:
+        # flatpak-builder otherwise finds the old SDK there and updates it.
         run: |
-          echo "FLATPAK_USER_DIR=${RUNNER_TEMP}/flatpak" >> "$GITHUB_ENV"
           export FLATPAK_USER_DIR="${RUNNER_TEMP}/flatpak"
+          export FLATPAK_SYSTEM_DIR="${RUNNER_TEMP}/flatpak-system"
+          mkdir -p "$FLATPAK_SYSTEM_DIR"
+          echo "FLATPAK_USER_DIR=${FLATPAK_USER_DIR}" >> "$GITHUB_ENV"
+          echo "FLATPAK_SYSTEM_DIR=${FLATPAK_SYSTEM_DIR}" >> "$GITHUB_ENV"
           flatpak --user remote-add --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak --user install -y --noninteractive flathub \
