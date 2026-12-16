@@ -1,0 +1,107 @@
+# Flatpak manifest for rquickshare, built from source the way Flathub requires:
+# flatpak-builder runs with no network, so every crate and npm package comes in
+# as a source listed in cargo-sources.json and node-sources.json.
+#
+# Those two files are generated from Cargo.lock and app/main/pnpm-lock.yaml and
+# are not committed; flatpak/README.md shows how to generate them, and the
+# Flatpak workflow does it on every run so they can't drift from the lockfiles.
+#
+# This copy builds the checkout it sits in. The copy submitted to Flathub swaps
+# the `dir` source below for a `git` source pinned to a release tag and commit.
+id: io.github.asulwer.rquickshare
+runtime: org.gnome.Platform
+# GNOME runtimes ship WebKitGTK 4.1, which Tauri 2 links.
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node24
+command: rquickshare
+
+finish-args:
+  # Wayland first, X11 only where there is no Wayland.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # WebKitGTK renders with the GPU.
+  - --device=dri
+  # The TCP listener the phone connects to, and mDNS (mdns-sd binds UDP 5353
+  # itself, so no Avahi socket is needed).
+  - --share=network
+  # The Bluetooth side, all through BlueZ on the system bus: the GATT server and
+  # advertisement a phone reads, and the advertisement monitor or scan behind
+  # the nearby-share alert. No raw Bluetooth sockets are used.
+  - --system-talk-name=org.bluez
+  # Accept/Reject notifications (notify-rust talks to this directly).
+  - --talk-name=org.freedesktop.Notifications
+  # Tray icon, through libayatana-appindicator.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # "Show in folder" for a received file.
+  - --talk-name=org.freedesktop.FileManager1
+  # Where received files go by default.
+  - --filesystem=xdg-download
+
+modules:
+  # The tray icon. Tauri loads libayatana-appindicator3 at run time, and the
+  # GNOME runtime doesn't ship it.
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: rquickshare
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
+      env:
+        # cargo-sources.json vendors the crates under cargo/ and writes the
+        # config that points Cargo at them.
+        CARGO_HOME: /run/build/rquickshare/cargo
+        CARGO_NET_OFFLINE: 'true'
+    sources:
+      - type: dir
+        path: ..
+        # Build output and flatpak-builder's own state, which live inside the
+        # checkout when it builds from the repo root.
+        skip:
+          - .git
+          - .flatpak-builder
+          - flatpak_app
+          - repo
+          - target
+          - app/main/node_modules
+          - app/main/dist
+      - cargo-sources.json
+      - node-sources.json
+      # pnpm 12 ships only as a native binary; the npm package of the same
+      # name downloads it on first use, which can't happen offline. The
+      # version must match packageManager in app/main/package.json.
+      - type: archive
+        url: https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-12.15.0.tgz
+        sha256: 402f7045b1e0587acb1542f18d38afbccb6babf3c7451394e6fb3d9f0160c6ca
+        dest: pnpm
+        only-arches:
+          - x86_64
+      - type: archive
+        url: https://registry.npmjs.org/@pnpm/exe.linux-arm64/-/exe.linux-arm64-12.15.0.tgz
+        sha256: 8117d65f28e627e949d5fc65d63342266326826a56fa374317bf13fe1166a50e
+        dest: pnpm
+        only-arches:
+          - aarch64
+    build-commands:
+      # prost-build compiles the protocol's .proto files with the SDK's protoc.
+      - protoc --version
+      # node-sources.json fills this store. No install scripts: the build needs
+      # none, and some (Electron, behind @vue/devtools) would try to download.
+      - >-
+        pnpm/pnpm install --dir app/main --offline --frozen-lockfile
+        --trust-lockfile --ignore-scripts
+        --store-dir "$PWD/flatpak-node/pnpm-store"
+      - pnpm/pnpm --dir app/main run vite:build
+      # What `tauri build` does without bundling: the default custom-protocol
+      # feature embeds app/main/dist in the binary.
+      - cargo --offline build --release --locked -p rquickshare
+      - install -Dm755 target/release/rquickshare /app/bin/rquickshare
+      - install -Dm644 flatpak/io.github.asulwer.rquickshare.desktop /app/share/applications/io.github.asulwer.rquickshare.desktop
+      - install -Dm644 flatpak/io.github.asulwer.rquickshare.metainfo.xml /app/share/metainfo/io.github.asulwer.rquickshare.metainfo.xml
+      - install -Dm644 app/main/src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/io.github.asulwer.rquickshare.png
+      - install -Dm644 app/main/src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.asulwer.rquickshare.png
+      - install -Dm644 app/main/src-tauri/icons/128x128@2x.png /app/share/icons/hicolor/256x256/apps/io.github.asulwer.rquickshare.png
+      - install -Dm644 app/main/src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.asulwer.rquickshare.png

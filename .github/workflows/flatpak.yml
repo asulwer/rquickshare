@@ -1,13 +1,9 @@
-# Packages the app as a Flatpak (flatpak/dev.mandre.rquickshare.yml) and checks
-# the bundle installs and finds every library it links.
+# Builds the Flatpak from source, as Flathub does (flatpak/README.md), runs
+# Flathub's linter on it, and checks the bundle installs and finds every
+# library it links.
 #
-# The binary is built outside the sandbox on ubuntu-24.04, as Tauri documents
-# for Flatpak, and the manifest copies it in. That keeps the Rust and pnpm
-# caches the other workflows use; Flathub would need a from-source build
-# instead (see flatpak/README.md).
-#
-# It runs on every pull request, since a code change can add a library the
-# runtime lacks. On a push it runs only when the packaging changes, because
+# It runs on every pull request, since a code or lockfile change can break the
+# offline build. On a push it runs only when the packaging changes, because
 # build.yml already proves the app builds.
 name: Flatpak
 
@@ -25,46 +21,52 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CARGO_TERM_COLOR: always
+  # flatpak-builder-tools, pinned. The generators list every crate and npm
+  # package as a source for the offline build.
+  BUILDER_TOOLS_REV: 9d86d336a39b9af38b86f114b6ce5820fe260f91
 
 jobs:
-  binary:
+  sources:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: app/main/package.json
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: app/main/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # protoc for prost-build.
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: protoc
-      - uses: ./.github/actions/linux-deps
 
-      - name: Build the release binary
-        # No bundle: the manifest installs the binary, icons and .desktop file
-        # itself, under the app ID's names.
+      - name: Generate cargo-sources.json
         run: |
-          cd app/main
-          pnpm install --frozen-lockfile
-          pnpm tauri build --no-bundle
+          curl -fsSL -o "$RUNNER_TEMP/flatpak-cargo-generator.py" \
+            "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/${BUILDER_TOOLS_REV}/cargo/flatpak-cargo-generator.py"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q 'aiohttp<4' 'PyYAML<7' 'tomlkit<1'
+          "$RUNNER_TEMP/venv/bin/python" -I "$RUNNER_TEMP/flatpak-cargo-generator.py" \
+            Cargo.lock -o flatpak/cargo-sources.json
+
+      - name: Generate node-sources.json
+        # Store v11 is pnpm 12's; see the flatpak-node-generator README.
+        run: |
+          pipx run --spec "git+https://github.com/flatpak/flatpak-builder-tools.git@${BUILDER_TOOLS_REV}#subdirectory=node" \
+            flatpak-node-generator pnpm app/main/pnpm-lock.yaml \
+            --pnpm-store-version v11 -o flatpak/node-sources.json
+
+      - name: Summarize the sources
+        run: |
+          for f in flatpak/cargo-sources.json flatpak/node-sources.json; do
+            echo "$f: $(jq length "$f") entries, $(du -h "$f" | cut -f1)"
+          done
+          echo "Non-registry downloads in node-sources.json:"
+          jq -r '.[] | .url? // empty' flatpak/node-sources.json \
+            | grep -v '^https://registry.npmjs.org/' || true
 
       - uses: actions/upload-artifact@v7
         with:
-          name: flatpak-binary
-          path: target/release/rquickshare
-          retention-days: 1
+          # These two files go into the Flathub submission next to the manifest.
+          name: flatpak-sources
+          path: |
+            flatpak/cargo-sources.json
+            flatpak/node-sources.json
           if-no-files-found: error
 
   flatpak:
-    needs: binary
+    needs: sources
     runs-on: ubuntu-24.04
     container:
       # Must match runtime-version in the manifest.
@@ -78,9 +80,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: flatpak-binary
-          # Where the manifest's ../target/release/rquickshare points.
-          path: target/release
+          name: flatpak-sources
+          path: flatpak
 
       - name: Install the runtime outside the image
         # The image ships a GNOME SDK that falls behind Flathub's, and
@@ -88,6 +89,7 @@ jobs:
         # sit in the image's read-only overlayfs layers. So the system
         # installation, the one flatpak-builder uses when run as root, moves to
         # an empty folder on the runner's own disk, and gets a current copy.
+        # flatpak-builder installs the SDK extensions itself.
         run: |
           export FLATPAK_SYSTEM_DIR="${RUNNER_TEMP}/flatpak-system"
           mkdir -p "$FLATPAK_SYSTEM_DIR"
@@ -95,25 +97,40 @@ jobs:
           flatpak --system remote-add --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak --system install -y --noninteractive flathub \
-            org.gnome.Platform//51 org.gnome.Sdk//51
+            org.gnome.Platform//51 org.gnome.Sdk//51 org.flatpak.Builder
 
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      - name: Lint the manifest
+        # The same checks Flathub runs on a submission.
+        run: |
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+            manifest flatpak/io.github.asulwer.rquickshare.yml
+
+      - id: build
+        # After a failed manifest lint too, so one run shows every problem.
+        if: success() || failure()
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
-          manifest-path: flatpak/dev.mandre.rquickshare.yml
+          manifest-path: flatpak/io.github.asulwer.rquickshare.yml
           bundle: rquickshare.flatpak
           artifact-name: rquickshare-flatpak
-          # The cache only holds the tray library modules; the app module is
-          # rebuilt whenever the binary changes. Keyed on the manifest's
-          # contents so a change there starts a fresh cache.
+          # The cache only saves the tray library modules: the app module's
+          # source is the checkout, so it rebuilds on every run.
           cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', '.gitmodules') }}
+
+      - name: Lint the build
+        # The exported metainfo, desktop file, icons and permissions.
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo repo
 
       - name: Install the bundle and check its libraries resolve
         # A missing library only shows when the app starts, which needs a
         # display and a Bluetooth adapter the runner doesn't have. ldd inside
         # the sandbox catches it without starting the app.
+        if: always() && steps.build.outcome == 'success'
         run: |
           flatpak install --system -y --noninteractive rquickshare.flatpak
-          flatpak run --system --command=sh dev.mandre.rquickshare -c '
+          flatpak run --system --command=sh io.github.asulwer.rquickshare -c '
             set -e
             ldd /app/bin/rquickshare
             if ldd /app/bin/rquickshare | grep -q "not found"; then

@@ -4,7 +4,10 @@ Name=RQuickShare
 GenericName=File Sharing
 Comment=Send and receive files with nearby Android devices over Quick Share
 Exec=rquickshare
-Icon=dev.mandre.rquickshare
+Icon=io.github.asulwer.rquickshare
 Terminal=false
 Categories=Network;FileTransfer;
 Keywords=Quick Share;Nearby Share;Android;Bluetooth;Transfer;
+# The window identifies itself by the Tauri identifier, which differs from the
+# Flatpak app ID; this ties the window back to this launcher.
+StartupWMClass=dev.mandre.rquickshare
