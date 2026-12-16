@@ -8,5 +8,5 @@ Icon=io.github.asulwer.rquickshare
 Terminal=false
 Categories=Network;FileTransfer;
 Keywords=Quick Share;Nearby Share;Android;Bluetooth;Transfer;
-# The window reports the Tauri identifier, not the Flatpak app ID.
-StartupWMClass=dev.mandre.rquickshare
+# GTK names the window after the binary; Tauri sets no app ID by default.
+StartupWMClass=rquickshare
