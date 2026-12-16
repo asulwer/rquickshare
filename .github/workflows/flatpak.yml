@@ -1,10 +1,5 @@
-# Builds the Flatpak from source, as Flathub does (flatpak/README.md), runs
-# Flathub's linter on it, and checks the bundle installs and finds every
-# library it links.
-#
-# It runs when something the offline build depends on changes: the packaging,
-# the dependencies, or the build configuration. Other code changes build the
-# same way, and build.yml already proves the app builds.
+# Builds the Flatpak from source as Flathub does (flatpak/README.md). Runs only
+# when something the offline build depends on changes.
 name: Flatpak
 
 on:
@@ -30,8 +25,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # flatpak-builder-tools, pinned. The generators list every crate and npm
-  # package as a source for the offline build.
   BUILDER_TOOLS_REV: 9d86d336a39b9af38b86f114b6ce5820fe260f91
 
 jobs:
@@ -41,8 +34,6 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Check the manifest's pnpm matches packageManager
-        # The manifest has to name pnpm's binary by URL and checksum, so it
-        # can't read the version from package.json.
         run: |
           want=$(jq -r '.packageManager | sub("^pnpm@"; "")' app/main/package.json)
           if ! grep -q "exe.linux-x64-${want}.tgz" flatpak/io.github.asulwer.rquickshare.yml; then
@@ -60,20 +51,17 @@ jobs:
             Cargo.lock -o flatpak/cargo-sources.json
 
       - name: Generate node-sources.json
-        # Store v11 is pnpm 12's; see the flatpak-node-generator README.
         run: |
           pipx run --spec "git+https://github.com/flatpak/flatpak-builder-tools.git@${BUILDER_TOOLS_REV}#subdirectory=node" \
             flatpak-node-generator pnpm app/main/pnpm-lock.yaml \
             --pnpm-store-version v11 -o "$RUNNER_TEMP/node-sources.json"
-          # The generator adds Electron's release zips (about 100 MB each) for
-          # Electron's install script, which only @vue/devtools pulls in. The
-          # build runs no install scripts, so they would be fetched for nothing.
+          # Drop Electron's zips (from @vue/devtools): the build runs no install
+          # scripts, so they would be downloaded for nothing.
           jq '[.[] | select((.url // "") | startswith("https://github.com/electron/electron/releases/") | not)]' \
             "$RUNNER_TEMP/node-sources.json" > flatpak/node-sources.json
 
       - uses: actions/upload-artifact@v7
         with:
-          # These two files go into the Flathub submission next to the manifest.
           name: flatpak-sources
           path: |
             flatpak/cargo-sources.json
@@ -83,9 +71,6 @@ jobs:
   flatpak:
     needs: sources
     name: flatpak (${{ matrix.arch }})
-    # Flathub builds both. Each builds on a runner of its own architecture: the
-    # arm64 one is native, where QEMU emulation would take hours over the Rust
-    # build.
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +83,6 @@ jobs:
     container:
       # Must match runtime-version in the manifest.
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
-      # flatpak-builder sandboxes each build step with bubblewrap.
       options: --privileged
     steps:
       - uses: actions/checkout@v7
@@ -111,11 +95,8 @@ jobs:
           path: flatpak
 
       - name: Use a fresh Flatpak installation
-        # The image's preinstalled SDK falls behind Flathub's, and updating it
-        # in place fails with "Invalid cross-device link" (it sits in read-only
-        # overlayfs layers). An empty system installation on the runner's disk
-        # avoids it; flatpak-builder, run as root, installs the runtime, SDK and
-        # extensions there. The linter is installed for the steps below.
+        # Updating the image's stale SDK in place fails with "Invalid
+        # cross-device link" (read-only overlayfs layers).
         run: |
           export FLATPAK_SYSTEM_DIR="${RUNNER_TEMP}/flatpak-system"
           mkdir -p "$FLATPAK_SYSTEM_DIR"
@@ -130,25 +111,17 @@ jobs:
           arch: ${{ matrix.arch }}
           bundle: rquickshare-${{ matrix.arch }}.flatpak
           artifact-name: rquickshare-flatpak-${{ matrix.arch }}
-          # The cache only saves the tray library and protoc modules: the app
-          # module's source is the checkout, so it rebuilds on every run. The
-          # action adds the architecture to the key.
           cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', '.gitmodules') }}
-          # What Flathub's build does: screenshots are copied into the repo
-          # and the metainfo points at Flathub's mirror. The build lint
-          # requires it.
+          # As Flathub's build does; the build lint requires it.
           mirror-screenshots-url: https://dl.flathub.org/media
 
       - name: Lint the build
-        # The exported metainfo, desktop file, icons and permissions.
         run: |
           flatpak run --filesystem="$PWD" --command=flatpak-builder-lint \
             org.flatpak.Builder repo repo
 
       - name: Install the bundle and check its libraries resolve
-        # A missing library only shows when the app starts, which needs a
-        # display and a Bluetooth adapter the runner doesn't have. ldd inside
-        # the sandbox catches it without starting the app.
+        # The runner can't start the app: no display or Bluetooth.
         run: |
           flatpak install --system -y --noninteractive "rquickshare-${{ matrix.arch }}.flatpak"
           flatpak run --system --command=sh io.github.asulwer.rquickshare -c '
@@ -159,16 +132,13 @@ jobs:
               echo "::error::the binary links a library the sandbox lacks"
               exit 1
             fi
-            # Loaded with dlopen, so ldd above does not list it.
+            # Loaded with dlopen, so ldd doesn't list it.
             ls -l /app/lib/libayatana-appindicator3.so.1
           '
 
       - name: Lint the manifest
-        # The same checks Flathub runs on a submission, after a failed build
-        # too. The linter runs flatpak-builder, which writes its state next to
-        # the manifest. The checkout belongs to the runner's user, and root
-        # inside the linter's sandbox can't override that, so it lints a copy
-        # root owns.
+        # Root inside the linter's sandbox can't write to the runner-owned
+        # checkout, so it lints a copy.
         if: ${{ !cancelled() }}
         run: |
           mkdir -p /srv/lint

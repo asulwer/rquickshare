@@ -7,8 +7,7 @@ node_modules
 .claude/*
 !.claude/settings.json
 !.claude/hooks/
-# Flatpak: sources generated from the lockfiles (see flatpak/README.md), and
-# flatpak-builder's output when it runs from the repo root.
+# Flatpak generated sources and build output
 flatpak/cargo-sources.json
 flatpak/node-sources.json
 .flatpak-builder
