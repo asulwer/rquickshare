@@ -85,19 +85,16 @@ jobs:
       - name: Install the runtime outside the image
         # The image ships a GNOME SDK that falls behind Flathub's, and
         # updating it in place fails with "Invalid cross-device link": its files
-        # sit in the image's read-only overlayfs layers. A user installation on
-        # the runner's own disk gets a current copy instead. The system
-        # installation, where the image's copy is, moves to an empty folder:
-        # flatpak-builder otherwise finds the old SDK there and updates it.
+        # sit in the image's read-only overlayfs layers. So the system
+        # installation, the one flatpak-builder uses when run as root, moves to
+        # an empty folder on the runner's own disk, and gets a current copy.
         run: |
-          export FLATPAK_USER_DIR="${RUNNER_TEMP}/flatpak"
           export FLATPAK_SYSTEM_DIR="${RUNNER_TEMP}/flatpak-system"
           mkdir -p "$FLATPAK_SYSTEM_DIR"
-          echo "FLATPAK_USER_DIR=${FLATPAK_USER_DIR}" >> "$GITHUB_ENV"
           echo "FLATPAK_SYSTEM_DIR=${FLATPAK_SYSTEM_DIR}" >> "$GITHUB_ENV"
-          flatpak --user remote-add --if-not-exists flathub \
+          flatpak --system remote-add --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak --user install -y --noninteractive flathub \
+          flatpak --system install -y --noninteractive flathub \
             org.gnome.Platform//51 org.gnome.Sdk//51
 
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
@@ -115,9 +112,8 @@ jobs:
         # display and a Bluetooth adapter the runner doesn't have. ldd inside
         # the sandbox catches it without starting the app.
         run: |
-          # --user: the installation the step above put the runtime in.
-          flatpak install --user -y --noninteractive rquickshare.flatpak
-          flatpak run --user --command=sh dev.mandre.rquickshare -c '
+          flatpak install --system -y --noninteractive rquickshare.flatpak
+          flatpak run --system --command=sh dev.mandre.rquickshare -c '
             set -e
             ldd /app/bin/rquickshare
             if ldd /app/bin/rquickshare | grep -q "not found"; then
