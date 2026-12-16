@@ -3,17 +3,18 @@
 `io.github.asulwer.rquickshare.yml` builds rquickshare from source as a
 Flatpak, the way Flathub does: offline, with every crate and npm package listed
 as a source. The [Flatpak workflow](../.github/workflows/flatpak.yml) builds it
-on every pull request, runs Flathub's linter on the manifest and the build, and
-uploads:
+on every pull request for x86_64 and aarch64, as Flathub does, runs Flathub's
+linter on the manifest and the build, and uploads:
 
-- `rquickshare-flatpak`, a bundle you can install;
+- `rquickshare-flatpak-x86_64` and `rquickshare-flatpak-aarch64`, bundles you
+  can install;
 - `flatpak-sources`, the generated `cargo-sources.json` and `node-sources.json`.
 
 ## Install a CI build
 
 ```sh
 flatpak install --user flathub org.gnome.Platform//51
-flatpak install --user rquickshare.flatpak
+flatpak install --user rquickshare-x86_64.flatpak  # or -aarch64
 flatpak run io.github.asulwer.rquickshare
 ```
 

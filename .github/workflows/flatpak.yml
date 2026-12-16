@@ -73,7 +73,19 @@ jobs:
 
   flatpak:
     needs: sources
-    runs-on: ubuntu-24.04
+    name: flatpak (${{ matrix.arch }})
+    # Flathub builds both. Each builds on a runner of its own architecture: the
+    # arm64 one is native, where QEMU emulation would take hours over the Rust
+    # build.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     container:
       # Must match runtime-version in the manifest.
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
@@ -123,10 +135,12 @@ jobs:
         uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: flatpak/io.github.asulwer.rquickshare.yml
-          bundle: rquickshare.flatpak
-          artifact-name: rquickshare-flatpak
-          # The cache only saves the tray library modules: the app module's
-          # source is the checkout, so it rebuilds on every run.
+          arch: ${{ matrix.arch }}
+          bundle: rquickshare-${{ matrix.arch }}.flatpak
+          artifact-name: rquickshare-flatpak-${{ matrix.arch }}
+          # The cache only saves the tray library and protoc modules: the app
+          # module's source is the checkout, so it rebuilds on every run. The
+          # action adds the architecture to the key.
           cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', '.gitmodules') }}
           # What Flathub's build does: screenshots are copied into the repo
           # and the metainfo points at Flathub's mirror. The build lint
@@ -146,7 +160,7 @@ jobs:
         # the sandbox catches it without starting the app.
         if: always() && steps.build.outcome == 'success'
         run: |
-          flatpak install --system -y --noninteractive rquickshare.flatpak
+          flatpak install --system -y --noninteractive "rquickshare-${{ matrix.arch }}.flatpak"
           flatpak run --system --command=sh io.github.asulwer.rquickshare -c '
             set -e
             ldd /app/bin/rquickshare
