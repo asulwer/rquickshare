@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RQuickShare
+GenericName=File Sharing
+Comment=Send and receive files with nearby Android devices over Quick Share
+Exec=rquickshare
+Icon=dev.mandre.rquickshare
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=Quick Share;Nearby Share;Android;Bluetooth;Transfer;

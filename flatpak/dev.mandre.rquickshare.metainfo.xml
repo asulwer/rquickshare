@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.mandre.rquickshare</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>RQuickShare</name>
+  <summary>Send and receive files with nearby Android devices</summary>
+  <developer id="io.github.asulwer">
+    <name>asulwer</name>
+  </developer>
+  <description>
+    <p>
+      RQuickShare speaks Google's Quick Share protocol, so Android phones and
+      tablets can send files, links and text to this computer, and receive them
+      from it, over Wi-Fi and Bluetooth.
+    </p>
+    <p>
+      It started as a fork of rquickshare by Martin André.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.mandre.rquickshare.desktop</launchable>
+  <url type="homepage">https://github.com/asulwer/rquickshare</url>
+  <url type="bugtracker">https://github.com/asulwer/rquickshare/issues</url>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+</component>

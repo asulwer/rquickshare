@@ -1,0 +1,111 @@
+# Packages the app as a Flatpak (flatpak/dev.mandre.rquickshare.yml) and checks
+# the bundle installs and finds every library it links.
+#
+# The binary is built outside the sandbox on ubuntu-24.04, as Tauri documents
+# for Flatpak, and the manifest copies it in. That keeps the Rust and pnpm
+# caches the other workflows use; Flathub would need a from-source build
+# instead (see flatpak/README.md).
+#
+# It runs on every pull request, since a code change can add a library the
+# runtime lacks. On a push it runs only when the packaging changes, because
+# build.yml already proves the app builds.
+name: Flatpak
+
+on:
+  push:
+    paths:
+      - flatpak/**
+      - .github/workflows/flatpak.yml
+      - .gitmodules
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  binary:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/main/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/main/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # protoc for prost-build.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: protoc
+      - uses: ./.github/actions/linux-deps
+
+      - name: Build the release binary
+        # No bundle: the manifest installs the binary, icons and .desktop file
+        # itself, under the app ID's names.
+        run: |
+          cd app/main
+          pnpm install --frozen-lockfile
+          pnpm tauri build --no-bundle
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak-binary
+          path: target/release/rquickshare
+          retention-days: 1
+          if-no-files-found: error
+
+  flatpak:
+    needs: binary
+    runs-on: ubuntu-24.04
+    container:
+      # Must match runtime-version in the manifest.
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      # flatpak-builder sandboxes each build step with bubblewrap.
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: flatpak-binary
+          # Where the manifest's ../target/release/rquickshare points.
+          path: target/release
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: flatpak/dev.mandre.rquickshare.yml
+          bundle: rquickshare.flatpak
+          artifact-name: rquickshare-flatpak
+          # The cache only holds the tray library modules; the app module is
+          # rebuilt whenever the binary changes. Keyed on the manifest's
+          # contents so a change there starts a fresh cache.
+          cache-key: flatpak-builder-${{ hashFiles('flatpak/*.yml', '.gitmodules') }}
+
+      - name: Install the bundle and check its libraries resolve
+        # A missing library only shows when the app starts, which needs a
+        # display and a Bluetooth adapter the runner doesn't have. ldd inside
+        # the sandbox catches it without starting the app.
+        run: |
+          # --user: a user install can use a runtime from either installation.
+          flatpak install --user -y --noninteractive rquickshare.flatpak
+          flatpak run --user --command=sh dev.mandre.rquickshare -c '
+            set -e
+            ldd /app/bin/rquickshare
+            if ldd /app/bin/rquickshare | grep -q "not found"; then
+              echo "::error::the binary links a library the sandbox lacks"
+              exit 1
+            fi
+            # Loaded with dlopen, so ldd above does not list it.
+            ls -l /app/lib/libayatana-appindicator3.so.1
+          '
