@@ -56,6 +56,13 @@ pub use ble_mtu_win::*;
 mod blea_send;
 #[cfg(feature = "experimental")]
 pub use blea_send::*;
+// The same socket over the peer's L2CAP channel. Linux only: BlueZ is where
+// the GATT one is stuck at 20-byte packets, and where L2CAP sockets are a
+// plain kernel API.
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+mod blea_l2cap;
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+pub use blea_l2cap::open_l2cap;
 // Finds phones advertising as receivers over BLE, so there is something to send
 // to when the peer has no IP.
 #[cfg(feature = "experimental")]
