@@ -875,26 +875,12 @@ pub(super) async fn splice_upgraded(
 ) {
     info!("{INNER_NAME}: prior channel released, switching to upgraded socket");
 
-    let mut first = [0u8; 8192];
-    let n = match tokio::time::timeout(Duration::from_secs(45), sock.read(&mut first)).await {
-        Ok(Ok(0)) => {
-            warn!("{INNER_NAME}: peer closed upgraded socket without sending");
-            return;
-        }
-        Ok(Ok(n)) => n,
-        Ok(Err(e)) => {
-            warn!("{INNER_NAME}: upgraded socket failed: {e}");
-            return;
-        }
-        Err(_) => {
-            warn!("{INNER_NAME}: nothing on upgraded socket within 45s");
-            return;
-        }
-    };
-    if ours.write_all(&first[..n]).await.is_err() {
-        return;
-    }
-
+    // There used to be a 45s limit on the phone's first byte here, from when
+    // it finished the upgrade handshake and then sent nothing. That was the
+    // multiplex channel close going missing; both BLE transports send it now
+    // before they switch. A phone that gives up closes the socket, which ends
+    // the copy like any other ending, and the byte counts below show whether
+    // it ever sent anything.
     match tokio::io::copy_bidirectional(&mut sock, ours).await {
         Ok((from_phone, to_phone)) => {
             info!("{INNER_NAME}: upgraded socket closed ({from_phone} B in, {to_phone} B out)");
