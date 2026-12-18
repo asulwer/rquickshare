@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.asulwer.rquickshare</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>RQuickShare</name>
+  <summary>Share files with Android devices</summary>
+  <developer id="io.github.asulwer">
+    <name>asulwer</name>
+  </developer>
+  <description>
+    <p>
+      RQuickShare speaks Google's Quick Share protocol, so Android phones and
+      tablets can send files, links and text to this computer, and receive them
+      from it, over Wi-Fi and Bluetooth.
+    </p>
+    <ul>
+      <li>Receive from a phone on the same network, or one nearby over Bluetooth</li>
+      <li>Send files, links and text to nearby devices</li>
+      <li>Accept or decline incoming transfers from a notification</li>
+      <li>Keeps running in the system tray</li>
+    </ul>
+    <p>
+      It started as a fork of rquickshare by Martin André.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.asulwer.rquickshare.desktop</launchable>
+  <url type="homepage">https://github.com/asulwer/rquickshare</url>
+  <url type="bugtracker">https://github.com/asulwer/rquickshare/issues</url>
+  <url type="vcs-browser">https://github.com/asulwer/rquickshare</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/asulwer/rquickshare/8746139580ce46376f6dc635fc2737c4569653bf/.github/demo.png</image>
+      <caption>Ready to receive from nearby devices</caption>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#a5d8ff</color>
+    <color type="primary" scheme_preference="dark">#1c3d5a</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <releases>
+    <release version="1.26.351.13" date="2026-12-17">
+      <url type="details">https://github.com/asulwer/rquickshare/releases/tag/v1.26.351.13</url>
+    </release>
+    <release version="1.26.310.12" date="2026-11-06">
+      <url type="details">https://github.com/asulwer/rquickshare/releases/tag/v1.26.310.12</url>
+    </release>
+  </releases>
+</component>
