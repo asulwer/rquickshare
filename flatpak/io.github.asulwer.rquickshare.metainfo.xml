@@ -47,6 +47,9 @@
     <display_length compare="ge">768</display_length>
   </requires>
   <releases>
+    <release version="1.26.351.13" date="2026-12-17">
+      <url type="details">https://github.com/asulwer/rquickshare/releases/tag/v1.26.351.13</url>
+    </release>
     <release version="1.26.310.12" date="2026-11-06">
       <url type="details">https://github.com/asulwer/rquickshare/releases/tag/v1.26.310.12</url>
     </release>
