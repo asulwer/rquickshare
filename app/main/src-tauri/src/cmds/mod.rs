@@ -10,6 +10,8 @@ mod device_name;
 pub use device_name::*;
 mod discovery;
 pub use discovery::*;
+mod flatpak;
+pub use flatpak::*;
 mod get_hostname;
 pub use get_hostname::*;
 mod launch_files;

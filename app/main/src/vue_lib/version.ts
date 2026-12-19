@@ -13,6 +13,13 @@ export function isReleaseBuild(version: string): boolean {
 	return !/^\d+\.0\.0$/.test(version);
 }
 
+// Whether to ask GitHub for a newer release. Not in a Flatpak (#120): Flathub
+// ships the update, often a while after the GitHub release, and the link the
+// notice opens offers the .deb and .rpm, which would install a second copy.
+export function checksForUpdates(version: string, flatpak: boolean): boolean {
+	return isReleaseBuild(version) && !flatpak;
+}
+
 // Compares two dotted versions number by number; a missing part counts as 0.
 export function isNewerVersion(candidate: string, current: string): boolean {
 	const a = candidate.split('.').map(Number);

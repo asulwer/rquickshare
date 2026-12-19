@@ -95,6 +95,7 @@ async fn main() -> Result<(), anyhow::Error> {
             cmds::start_discovery,
             cmds::stop_discovery,
             cmds::get_hostname,
+            cmds::is_flatpak,
             cmds::get_advertised_name,
             cmds::get_device_name_override,
             cmds::change_device_name,

@@ -4,7 +4,7 @@ import { autostartKey, clipboardAutosyncKey, debugLevelKey, DisplayedItem, downl
 import { SendInfo } from '@martichou/core_lib/bindings/SendInfo';
 import { ChannelMessage } from '@martichou/core_lib/bindings/ChannelMessage';
 import { ChannelAction } from '@martichou/core_lib/bindings/ChannelAction';
-import { displayVersion, isNewerVersion, isReleaseBuild } from './version';
+import { checksForUpdates, displayVersion, isNewerVersion, isReleaseBuild } from './version';
 
 // Not `_`-prefixed: setup() exposes this on the component, and Vue reserves the
 // `_` and `$` prefixes for its internals (it warns and skips them).
@@ -246,8 +246,10 @@ async function getDownloadPath(vm: TauriVM) {
 }
 
 async function getLatestVersion(vm: TauriVM) {
-	// A build that isn't a release has no release to be behind.
+	// A build that isn't a release has no release to be behind, and a Flatpak
+	// gets its updates from Flathub.
 	if (!vm.version || !isReleaseBuild(vm.version)) return;
+	if (!checksForUpdates(vm.version, await vm.invoke('is_flatpak') as boolean)) return;
 	try {
 		const response = await fetch('https://api.github.com/repos/asulwer/rquickshare/releases/latest');
 		if (!response.ok) {
