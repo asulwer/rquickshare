@@ -51,6 +51,17 @@ function openDownloadPicker() {
 
 const checked = (e: Event) => (e.target as HTMLInputElement).checked;
 
+// When the request is refused or fails, vm.autostart doesn't change, so Vue
+// leaves the switch where the click put it; put it back.
+async function changeAutostart(e: Event) {
+	const input = e.target as HTMLInputElement;
+	try {
+		await utils.setAutoStart(props.vm, input.checked);
+	} finally {
+		input.checked = props.vm.autostart;
+	}
+}
+
 const dialog = ref<HTMLElement | null>(null);
 // Whatever had focus when the dialog opened (the gear button), so closing
 // hands focus back instead of dropping it on <body>.
@@ -164,7 +175,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 				<span>Start on boot</span>
 				<input
 					type="checkbox" role="switch" class="switch" :checked="vm.autostart"
-					@change="utils.setAutoStart(vm, checked($event))">
+					@change="changeAutostart($event)">
 			</label>
 			<label class="settings-row cursor-pointer">
 				<span>Start minimized</span>
