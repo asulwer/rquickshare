@@ -1,7 +1,6 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::time::SystemTime;
 
 use fern::colors::{Color, ColoredLevelConfig};
 use tauri::AppHandle;
@@ -18,6 +17,22 @@ use crate::store::get_logging_level;
 /// disk); the actual cause there — the mDNS discovery busy-spin — is fixed, and
 /// at trace level that cap rotated the interesting part away within seconds.
 const MAX_LOG_FILE_SIZE: u128 = 5 * 1024 * 1024;
+
+/// The UTC second a log line was written, as RFC 3339: `2026-12-20T15:04:05Z`.
+/// Written out field by field, so formatting it can't fail on every line the
+/// way a parsed format description could. This was `humantime`, which RustSec
+/// lists as unmaintained (RUSTSEC-2026-0542).
+fn log_timestamp(t: OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
 
 pub fn set_up_logging(app_handle: &AppHandle) -> Result<(), anyhow::Error> {
     let default_level = match std::env::var("RQS_LOG") {
@@ -52,7 +67,7 @@ pub fn set_up_logging(app_handle: &AppHandle) -> Result<(), anyhow::Error> {
         .format(move |out, message, record| {
             out.finish(format_args!(
                 "\x1B[2m{date}\x1b[0m {level: >5} \x1B[2m{target}:\x1b[0m {message}",
-                date = humantime::format_rfc3339_seconds(SystemTime::now()),
+                date = log_timestamp(OffsetDateTime::now_utc()),
                 target = record.target(),
                 level = colors.color(record.level()),
                 message = message,
@@ -138,4 +153,22 @@ fn get_log_file_path(
     }
 
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log_timestamp;
+    use time::{Date, Month, Time};
+
+    #[test]
+    fn log_timestamp_is_rfc3339_to_the_second() {
+        // What humantime::format_rfc3339_seconds wrote, so old and new log
+        // lines read the same.
+        let date = Date::from_calendar_date(2026, Month::January, 2).expect("a real date");
+        let time = Time::from_hms_milli(3, 4, 5, 678).expect("a real time");
+        assert_eq!(
+            log_timestamp(date.with_time(time).assume_utc()),
+            "2026-01-02T03:04:05Z"
+        );
+    }
 }
