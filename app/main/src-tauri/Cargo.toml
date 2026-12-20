@@ -15,7 +15,6 @@ tauri-build = { version = "2.7", features = [] }
 anyhow = "1.0.104"
 fern = { version = "0.7", features = ["colored"] }
 hostname = "0.4.2"
-humantime = "2.4"
 log = "0.4.35"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 rqs_lib = { path = "../../../core_lib", features = ["experimental"] }
