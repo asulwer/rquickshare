@@ -11,6 +11,9 @@ resolver = "2"
 # <major>.<YY>.<DDD>.<build>; see .github/workflows/release.yml.
 [workspace.package]
 version = "1.0.0"
+# The LICENSE file: GPL version 3. The project moved from the AGPL to the GPL
+# in March 2024, and this is where both crates take it from.
+license = "GPL-3.0-only"
 
 # Profiles must live at the workspace root (per-crate profiles are ignored).
 [profile.release]

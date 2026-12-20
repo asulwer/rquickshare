@@ -237,8 +237,9 @@ impl BleReceiverAdvertiser {
             &self.endpoint_id,
             self.device_type,
             &self.name,
+            None,
         );
-        let header = ble_receiver::build_advertisement_header(&full_advertisement);
+        let header = ble_receiver::build_advertisement_header(&full_advertisement, None);
 
         // Bridge between the WinRT/GATT world and the async Nearby stack.
         //  inbound : write handler -> (strip fc9f5e) -> duplex -> InboundRequest

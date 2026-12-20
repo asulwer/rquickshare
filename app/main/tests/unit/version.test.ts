@@ -1,5 +1,5 @@
 import { test, assert, describe } from 'vitest'
-import { displayVersion, isNewerVersion, isReleaseBuild } from '../../src/vue_lib/version'
+import { checksForUpdates, displayVersion, isNewerVersion, isReleaseBuild } from '../../src/vue_lib/version'
 
 describe('version', () => {
 	test('a stamped release shows four numbers', () => {
@@ -13,6 +13,14 @@ describe('version', () => {
 		assert.isTrue(isReleaseBuild('1.26.298.5'))
 		assert.isTrue(isReleaseBuild('1.26.1.1'))
 		assert.isTrue(isReleaseBuild('1.0.1'))
+	})
+
+	test('only a release outside a Flatpak checks for updates', () => {
+		assert.isTrue(checksForUpdates('1.26.351.13', false))
+		// Flathub ships the update.
+		assert.isFalse(checksForUpdates('1.26.351.13', true))
+		assert.isFalse(checksForUpdates('1.0.0', false))
+		assert.isFalse(checksForUpdates('1.0.0', true))
 	})
 
 	test('compares number by number', () => {
