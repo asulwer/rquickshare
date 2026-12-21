@@ -1,3 +1,5 @@
+mod autostart;
+pub use autostart::*;
 mod bluez_experimental;
 pub use bluez_experimental::*;
 mod change_download_path;

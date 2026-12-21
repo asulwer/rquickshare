@@ -17,8 +17,6 @@
     "store:allow-set",
     "store:allow-save",
     "notification:default",
-    "autostart:allow-enable",
-    "autostart:allow-disable",
     "dialog:allow-open",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text",
