@@ -55,6 +55,33 @@ anything at that repo: links, update checks, issues or PR targets.
   `pnpm bump major` (`scripts/bump.mjs`) changes the major number.
 - **Don't bring back** release-please, AppImage bundles or `-latest` Linux
   runners. CI is pinned to `ubuntu-24.04`.
+- **Third-party Actions are pinned to a commit SHA**, with the tag in a
+  comment (`uses: owner/action@<sha> # v2.9.3`). A tag can be moved to other
+  code; a SHA can't. GitHub's own `actions/*` stay on tags.
+
+## Reviewing outside contributions
+
+People have hidden malware in open-source PRs, so read every outside PR as
+if it might carry some, however helpful it looks. Don't build or run a
+fork's code on this machine; CI runs it, once "Approve and run" is clicked.
+Before recommending a merge, check the whole diff, not only the part the
+description talks about:
+
+- **Dependencies:** every added or changed crate or npm package, and where
+  it comes from. `[patch]`, git or path dependencies, other registries, and
+  `pnpm-workspace.yaml` `allowBuilds` (install scripts) need a reason.
+  `cargo deny` and `pnpm audit --prod` in Check catch some of this.
+- **Code that runs at build or install time:** `build.rs`, package.json
+  scripts, shell scripts, the Swift extension's build.
+- **CI:** any change under `.github/`, especially new triggers
+  (`pull_request_target`, `workflow_run`), `permissions:`, secrets, or
+  downloading and running something.
+- **Network:** new hosts or URLs, or data leaving the machine for anything
+  but the peer and the GitHub release check.
+- **Launching programs** (`std::process`, `Command`, `ShellExecute`), loading
+  libraries, `eval` or `new Function`, and new `unsafe`.
+- **Hidden content:** long base64 or hex strings, binaries, minified or
+  generated files, and anything that doesn't match what the PR says it does.
 
 ## Before you push
 
