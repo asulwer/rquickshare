@@ -1,0 +1,24 @@
+# cargo-deny, run by Check as `cargo deny check advisories sources`.
+#
+# Outside contributions are where malicious code would come in, and the
+# quietest way in is a dependency: a crate swapped for a git fork through
+# [patch], a second registry, or a version with a published advisory. These
+# checks fail a PR that does any of that, whoever reviews it.
+
+[graph]
+# The BLE and Wi-Fi Direct code is behind `experimental`, and Windows, Linux
+# and macOS each pull in their own crates; check all of them.
+all-features = true
+
+[advisories]
+# A crate with a RustSec vulnerability fails, and so does a yanked version.
+yanked = "deny"
+ignore = []
+
+[sources]
+# Only crates.io. A git dependency, or a [patch] pointing at someone's fork,
+# fails until it is listed here on purpose.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

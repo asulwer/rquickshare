@@ -53,26 +53,21 @@ function computeDisplayedItems(vm: TauriVM): Array<DisplayedItem> {
 	return ndisplayed;
 }
 
+// Store what the backend granted, not what was asked: the Flatpak's portal
+// can refuse (#119).
 async function setAutoStart(vm: TauriVM, autostart: boolean) {
-	if (autostart) {
-		await vm.enable();
-	} else {
-		await vm.disable();
-	}
+	const granted = await vm.invoke('set_autostart', { enabled: autostart }) as boolean;
 
-	await vm.store.set(autostartKey, autostart);
+	await vm.store.set(autostartKey, granted);
 	await vm.store.save();
-	vm.autostart = autostart;
+	vm.autostart = granted;
 }
 
+// Runs at every launch, so a refusal made since in the desktop's app settings
+// turns the switch off too. On by default.
 async function applyAutoStart(vm: TauriVM) {
-	vm.autostart = await vm.store.get(autostartKey) ?? false;
-
-	if (vm.autostart) {
-		await vm.enable();
-	} else {
-		await vm.disable();
-	}
+	vm.autostart = await vm.store.get(autostartKey) ?? true;
+	await setAutoStart(vm, vm.autostart);
 }
 
 async function setRealClose(vm: TauriVM, realclose: boolean) {

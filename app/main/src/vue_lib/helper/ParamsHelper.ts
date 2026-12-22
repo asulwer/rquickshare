@@ -40,8 +40,6 @@ export interface TauriVM {
     bluezExperimental: boolean;
     experimentalNoteDismissed: boolean;
     new_version: string | null;
-    enable: () => Promise<void>;
-    disable: () => Promise<void>;
     invoke: (cmd: string, args?: InvokeArgs) => Promise<unknown>
     setVisibility: (vm: TauriVM, visibility: Visibility) => Promise<void>;
 

@@ -205,7 +205,6 @@ import { getVersion } from '@tauri-apps/api/app';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getStore } from "@tauri-apps/plugin-store";
 import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
-import { disable, enable } from '@tauri-apps/plugin-autostart';
 import { open as tauriDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl as openExternalUrl } from '@tauri-apps/plugin-opener';
 import { writeText, readText } from '@tauri-apps/plugin-clipboard-manager';
@@ -216,7 +215,7 @@ import { EndpointInfo } from '@martichou/core_lib/bindings/EndpointInfo';
 import { OutboundPayload } from '@martichou/core_lib/bindings/OutboundPayload';
 import { Visibility } from '@martichou/core_lib/bindings/Visibility';
 
-import { ToastNotification, stateToDisplay, autostartKey, experimentalNoteDismissedKey, DisplayedItem, useToastStore, opt, ToastType, utils } from '../vue_lib';
+import { ToastNotification, stateToDisplay, experimentalNoteDismissedKey, DisplayedItem, useToastStore, opt, ToastType, utils } from '../vue_lib';
 import { addMissingTransfers, PageState } from '../vue_lib/transfers';
 
 import SettingsModal from '../composables/SettingsModal.vue';
@@ -251,8 +250,6 @@ export default {
 			toastStore,
 			invoke,
 			getVersion,
-			enable,
-			disable,
 			dialogOpen,
 			...utils
 		};
@@ -319,15 +316,11 @@ export default {
 
 				await this.getVisibility(this);
 
-				try {
-					if (!await this.store.has(autostartKey)) {
-						await this.setAutoStart(this, true);
-					} else {
-						await this.applyAutoStart(this);
-					}
-				} catch (autostartErr) {
+				// Not awaited: in a Flatpak this waits on the Background portal,
+				// and nothing below needs its answer.
+				this.applyAutoStart(this).catch((autostartErr) => {
 					console.warn('[rqs] autostart unavailable (expected under `tauri dev`):', autostartErr);
-				}
+				});
 
 				await this.getLoggingLevel(this);
 				await this.getRealclose(this);
