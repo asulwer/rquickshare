@@ -10,12 +10,8 @@ installs them from this repo:
 
 - `io.github.asulwer.rquickshare.desktop`, the launcher;
 - `io.github.asulwer.rquickshare.metainfo.xml`, the app's listing on Flathub.
-
-## When releasing
-
-Add a `<release>` for the new version at the top of `<releases>` in the
-MetaInfo. Flathub shows it as the release notes, and its linter wants the
-version being built to be listed.
+  Nobody adds releases to it by hand: the Flathub build stamps its version
+  with `scripts/bump.mjs`, which also adds that version's `<release>`.
 
 ## How the Flatpak differs from the .deb and .rpm
 
@@ -25,8 +21,5 @@ version being built to be listed.
 - Received files can only be saved under the Downloads folder. A folder
   elsewhere needs `flatpak override --user --filesystem=<folder>
   io.github.asulwer.rquickshare`.
-- **Start at login doesn't work yet.** The autostart plugin writes a `.desktop`
-  file outside the sandbox's reach. It has to go through the Background portal
-  instead.
 - The fixes for BlueZ asking the phone to pair (KNOWN_ISSUES.md, D) are host
   settings and still apply.
