@@ -207,7 +207,7 @@ import { getStore } from "@tauri-apps/plugin-store";
 import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { open as tauriDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl as openExternalUrl } from '@tauri-apps/plugin-opener';
-import { writeText, readText } from '@tauri-apps/plugin-clipboard-manager';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
 import { ChannelMessage } from '@martichou/core_lib/bindings/ChannelMessage';
 import { ChannelAction } from '@martichou/core_lib/bindings/ChannelAction';
@@ -471,6 +471,18 @@ export default {
 			this.unlisten.push(await listen('launch_files', () => this.stageLaunchFiles()));
 			await this.stageLaunchFiles();
 
+			// The backend reads the clipboard, through GTK on Linux, where the
+			// clipboard plugin can't reach it in the Flatpak on GNOME (#124). It
+			// logs a failure too; here it only means there's nothing to stage.
+			const readClipboardText = async (): Promise<string | null> => {
+				try {
+					return await invoke<string | null>('read_clipboard_text');
+				} catch (e) {
+					console.error('[rqs] reading the clipboard failed:', e);
+					return null;
+				}
+			};
+
 			// Ctrl/Cmd+V pastes clipboard text and stages it to send.
 			const onPaste = async (e: KeyboardEvent) => {
 				if (!(e.ctrlKey || e.metaKey) || (e.key !== 'v' && e.key !== 'V')) return;
@@ -481,12 +493,7 @@ export default {
 					return;
 				}
 
-				let text: string;
-				try {
-					text = await readText();
-				} catch {
-					return;
-				}
+				const text = await readClipboardText();
 				if (!text || text.trim().length === 0) return;
 
 				this.lastClipboard = text;
@@ -505,12 +512,7 @@ export default {
 				if (!this.clipboardAutosync) return;
 				if (this.outboundPayload !== undefined) return;
 
-				let text: string;
-				try {
-					text = await readText();
-				} catch {
-					return;
-				}
+				const text = await readClipboardText();
 				if (!text || text.trim().length === 0) return;
 				if (text === this.lastClipboard) return;
 

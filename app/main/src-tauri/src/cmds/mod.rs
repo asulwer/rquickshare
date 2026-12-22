@@ -2,6 +2,8 @@ mod autostart;
 pub use autostart::*;
 mod bluez_experimental;
 pub use bluez_experimental::*;
+mod clipboard;
+pub use clipboard::*;
 mod change_download_path;
 pub use change_download_path::*;
 mod change_logging_level;
