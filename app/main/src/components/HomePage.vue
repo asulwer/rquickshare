@@ -207,7 +207,6 @@ import { getStore } from "@tauri-apps/plugin-store";
 import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { open as tauriDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl as openExternalUrl } from '@tauri-apps/plugin-opener';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
 import { ChannelMessage } from '@martichou/core_lib/bindings/ChannelMessage';
 import { ChannelAction } from '@martichou/core_lib/bindings/ChannelAction';
@@ -603,7 +602,7 @@ export default {
 		},
 		writeToClipboard: async function(text: string) {
 			try {
-				await writeText(text);
+				await invoke('write_clipboard_text', { text });
 				this.toastStore.addToast("Copied to clipboard", ToastType.Success);
 			} catch (e) {
 				this.toastStore.addToast("Unknown error while copying text", ToastType.Error);

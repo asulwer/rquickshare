@@ -66,10 +66,15 @@ async fn main() -> Result<(), anyhow::Error> {
     let show_on_start = !launch_files.is_empty();
 
     // Build and run Tauri app
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(cmds::LaunchFiles::new(launch_files))
-        .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_store::Builder::new().build());
+    // Linux reads and writes the clipboard through GTK (cmds/clipboard.rs).
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(cmds::PendingCopy::default());
+    builder
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -96,6 +101,7 @@ async fn main() -> Result<(), anyhow::Error> {
             cmds::stop_discovery,
             cmds::get_hostname,
             cmds::read_clipboard_text,
+            cmds::write_clipboard_text,
             cmds::is_flatpak,
             cmds::set_autostart,
             cmds::get_advertised_name,
@@ -417,7 +423,11 @@ fn handle_window_event(w: &Window, event: &WindowEvent) {
         // discoverable, so re-announce then. mdns-sd announces unsolicited only
         // on `register`, so without this a peer that started browsing after our
         // one startup announcement wouldn't see us until a visibility toggle.
-        tauri::WindowEvent::Focused(true) => reannounce(w.app_handle()),
+        tauri::WindowEvent::Focused(true) => {
+            reannounce(w.app_handle());
+            #[cfg(target_os = "linux")]
+            cmds::write_pending_copy(w.app_handle());
+        }
         tauri::WindowEvent::Destroyed => main_window_destroyed(w.app_handle()),
         _ => {}
     }

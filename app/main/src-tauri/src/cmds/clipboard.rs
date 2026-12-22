@@ -54,3 +54,81 @@ async fn read(app_handle: &AppHandle) -> Result<Option<String>, String> {
         }
     }
 }
+
+/// Put text on the clipboard, for the Copy button on a received text. The
+/// button is in the window, so the window has focus when this runs.
+#[tauri::command]
+pub fn write_clipboard_text(app_handle: AppHandle, text: String) -> Result<(), String> {
+    let written = write_text(&app_handle, text);
+    if let Err(e) = &written {
+        warn!("write_clipboard_text: {e}");
+    }
+    written
+}
+
+/// On Linux through GTK, for the same reason as reading: arboard can't reach
+/// GNOME's Wayland clipboard either. GTK keeps offering the text for as long
+/// as the app runs, tray included.
+#[cfg(target_os = "linux")]
+pub fn write_text(app_handle: &AppHandle, text: String) -> Result<(), String> {
+    app_handle
+        .run_on_main_thread(move || {
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
+        })
+        .map_err(|e| format!("couldn't reach the main thread: {e}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn write_text(app_handle: &AppHandle, text: String) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    app_handle
+        .clipboard()
+        .write_text(text)
+        .map_err(|e| e.to_string())
+}
+
+/// Text a notification's Copy is holding until the window has focus.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct PendingCopy(std::sync::Mutex<Option<String>>);
+
+/// Copy for a notification's action. GNOME only takes a clipboard write from
+/// the app that has keyboard focus, and the action runs while the user is
+/// looking at the notification instead. So unless the window already has
+/// focus, raise it and write once it gets focus (`write_pending_copy`).
+/// GNOME may only show a "ready" banner for the window instead of raising it;
+/// the copy then happens when the user brings the window up.
+#[cfg(target_os = "linux")]
+pub fn copy_when_focused(app_handle: &AppHandle, text: String) {
+    use tauri::Manager;
+
+    if crate::main_window_in_view(app_handle) {
+        if let Err(e) = write_text(app_handle, text) {
+            error!("Couldn't copy the received text: {e}");
+        }
+        return;
+    }
+    let Some(pending) = app_handle.try_state::<PendingCopy>() else {
+        return;
+    };
+    // A newer Copy replaces one that never got its focus.
+    *pending.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+    crate::open_main_window(app_handle);
+}
+
+/// The window got focus: finish a Copy a notification left waiting for it.
+#[cfg(target_os = "linux")]
+pub fn write_pending_copy(app_handle: &AppHandle) {
+    use tauri::Manager;
+
+    let Some(pending) = app_handle.try_state::<PendingCopy>() else {
+        return;
+    };
+    let text = pending.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(text) = text {
+        if let Err(e) = write_text(app_handle, text) {
+            error!("Couldn't copy the received text: {e}");
+        }
+    }
+}
