@@ -8,9 +8,14 @@
 //                          What release.yml runs to stamp a release's version
 //                          (1.26.298.42) into its checkout. Cargo only takes
 //                          three numbers, so the build number goes after a +.
+//                          The Flathub manifest runs the same to stamp its
+//                          build.
 //
 // Releases never commit their version, so Cargo.toml keeps <major>.0.0 and
-// local builds report that.
+// local builds report that. For the same reason the Flatpak MetaInfo can't
+// list a release before it's made, so a release's version also adds its
+// <release> entry there: Flathub shows it as the release notes, and its
+// linter wants the version being built to be listed.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +23,7 @@ import path from 'node:path';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cargoTomlPath = path.join(repoRoot, 'Cargo.toml');
+const metainfoPath = path.join(repoRoot, 'flatpak', 'io.github.asulwer.rquickshare.metainfo.xml');
 
 // x.y.z with an optional numeric +build. No leading zeros, as semver (and so
 // Cargo) requires.
@@ -32,6 +38,41 @@ function parseVersion(version) {
 		patch: Number(match[3]),
 		build: match[4] === undefined ? null : Number(match[4]),
 	};
+}
+
+// The day a release's version was stamped. release.yml builds it from the UTC
+// date as <major>.<YY>.<DDD>, so the minor is the year in the century and the
+// patch the day of that year.
+function releaseDate(version) {
+	const year = 2000 + version.minor;
+	const day = version.patch;
+	const date = new Date(Date.UTC(year, 0, day));
+	if (version.minor > 99 || day < 1 || date.getUTCFullYear() !== year) return null;
+	return date.toISOString().slice(0, 10);
+}
+
+// Add the release at the top of the MetaInfo's <releases>, where Flathub
+// reads the newest one from.
+function addMetainfoRelease(version) {
+	const releaseVersion = `${version.major}.${version.minor}.${version.patch}.${version.build}`;
+	const date = releaseDate(version);
+	if (!date) fail(`"${releaseVersion}" is not <major>.<YY>.<DDD>.<build>, so it has no release date for the MetaInfo`);
+
+	const xml = readFileSync(metainfoPath, 'utf8');
+	if (xml.includes(`<release version="${releaseVersion}"`)) return;
+	const releasesMatch = /^([ \t]*)<releases>\r?\n/m.exec(xml);
+	if (!releasesMatch) fail('could not find <releases> in the MetaInfo');
+
+	const eol = releasesMatch[0].endsWith('\r\n') ? '\r\n' : '\n';
+	const indent = releasesMatch[1] + '  ';
+	const entry = [
+		`${indent}<release version="${releaseVersion}" date="${date}">`,
+		`${indent}  <url type="details">https://github.com/asulwer/rquickshare/releases/tag/v${releaseVersion}</url>`,
+		`${indent}</release>`,
+	].join(eol) + eol;
+	const at = releasesMatch.index + releasesMatch[0].length;
+	writeFileSync(metainfoPath, xml.slice(0, at) + entry + xml.slice(at));
+	console.log(`bump: MetaInfo lists ${releaseVersion} (${date})`);
 }
 
 function fail(message) {
@@ -82,3 +123,7 @@ const lockResult = spawnSync('cargo', ['update', '--workspace'], { cwd: repoRoot
 if (lockResult.status !== 0) fail('cargo update --workspace failed, Cargo.toml was already written - check Cargo.lock manually');
 
 console.log(`bump: ${currentVersionStr} -> ${newVersionStr}`);
+
+// Only a release's version has a build number; `pnpm bump major` doesn't
+// make a release.
+if (newVersion.build !== null) addMetainfoRelease(newVersion);

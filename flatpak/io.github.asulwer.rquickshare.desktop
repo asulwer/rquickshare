@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RQuickShare
+GenericName=File Sharing
+Comment=Send and receive files with nearby Android devices over Quick Share
+Exec=rquickshare
+Icon=io.github.asulwer.rquickshare
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=Quick Share;Nearby Share;Android;Bluetooth;Transfer;
+# GTK names the window after the binary; Tauri sets no app ID by default.
+StartupWMClass=rquickshare
