@@ -42,9 +42,15 @@ async fn read(app_handle: &AppHandle) -> Result<Option<String>, String> {
 async fn read(app_handle: &AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
-    app_handle
-        .clipboard()
-        .read_text()
-        .map(Some)
-        .map_err(|e| e.to_string())
+    match app_handle.clipboard().read_text() {
+        Ok(text) => Ok(Some(text)),
+        // arboard fails when the clipboard holds an image or nothing at all,
+        // and the plugin turns every error into a string, so that can't be
+        // told apart from a real failure. Auto-stage reads on every focus,
+        // so treat it as no text rather than warn each time.
+        Err(e) => {
+            debug!("read_clipboard_text: no text on the clipboard: {e}");
+            Ok(None)
+        }
+    }
 }
