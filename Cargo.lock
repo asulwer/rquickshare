@@ -4193,6 +4193,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "fern",
+ "gtk",
  "hostname",
  "libc",
  "log",

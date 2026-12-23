@@ -37,6 +37,9 @@ libc = "0.2"
 # Linux notifications with Accept/Reject buttons; elsewhere the Tauri
 # notification plugin is used.
 notify-rust = "4.18"
+# Reads the clipboard (cmds/clipboard.rs). The same 0.18 that Tauri already
+# links, so Cargo.lock keeps a single gtk.
+gtk = "0.18"
 # Start at login inside a Flatpak, through the Background portal (#119).
 # async-io, not the default tokio, so zbus keeps the runtime the rest of the
 # tree already uses.

@@ -95,6 +95,7 @@ async fn main() -> Result<(), anyhow::Error> {
             cmds::start_discovery,
             cmds::stop_discovery,
             cmds::get_hostname,
+            cmds::read_clipboard_text,
             cmds::is_flatpak,
             cmds::set_autostart,
             cmds::get_advertised_name,
