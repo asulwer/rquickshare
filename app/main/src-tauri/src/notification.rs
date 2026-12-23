@@ -47,6 +47,7 @@ pub fn send_request_notification(name: String, id: String, app_handle: &AppHandl
         .show()
     {
         Ok(n) => {
+            debug!("send_request_notification: showing notification {}", n.id());
             let capp_handle = app_handle.clone();
             tokio::task::spawn(async move {
                 // wait_for_action blocks until the user clicks or the
@@ -58,6 +59,7 @@ pub fn send_request_notification(name: String, id: String, app_handle: &AppHandl
                     chosen
                 })
                 .await;
+                debug!("send_request_notification: wait_for_action returned {chosen:?}");
 
                 let action = match chosen.ok().flatten().as_deref() {
                     Some("accept") => ChannelAction::AcceptTransfer,
@@ -118,6 +120,10 @@ pub fn send_temporarily_notification(app_handle: &AppHandle) {
         .show()
     {
         Ok(n) => {
+            debug!(
+                "send_temporarily_notification: showing notification {}",
+                n.id()
+            );
             let capp_handle = app_handle.clone();
             tokio::task::spawn(async move {
                 // wait_for_action blocks until the user clicks or the
@@ -130,6 +136,7 @@ pub fn send_temporarily_notification(app_handle: &AppHandle) {
                     chosen
                 })
                 .await;
+                debug!("send_temporarily_notification: wait_for_action returned {chosen:?}");
 
                 if let Ok(Some(action)) = chosen {
                     if action == "visible" {
@@ -194,6 +201,7 @@ pub fn send_text_notification(
 
         match notification.show() {
             Ok(n) => {
+                debug!("send_text_notification: showing notification {}", n.id());
                 let capp_handle = app_handle.clone();
                 tokio::task::spawn(async move {
                     // Same as send_temporarily_notification: wait_for_action
@@ -204,6 +212,7 @@ pub fn send_text_notification(
                         chosen
                     })
                     .await;
+                    debug!("send_text_notification: wait_for_action returned {chosen:?}");
 
                     match chosen.ok().flatten().as_deref() {
                         Some("open") if openable => {
