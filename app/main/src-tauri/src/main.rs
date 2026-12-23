@@ -102,6 +102,7 @@ async fn main() -> Result<(), anyhow::Error> {
             cmds::get_hostname,
             cmds::read_clipboard_text,
             cmds::write_clipboard_text,
+            cmds::take_pending_copy,
             cmds::is_flatpak,
             cmds::set_autostart,
             cmds::get_advertised_name,
@@ -423,11 +424,7 @@ fn handle_window_event(w: &Window, event: &WindowEvent) {
         // discoverable, so re-announce then. mdns-sd announces unsolicited only
         // on `register`, so without this a peer that started browsing after our
         // one startup announcement wouldn't see us until a visibility toggle.
-        tauri::WindowEvent::Focused(true) => {
-            reannounce(w.app_handle());
-            #[cfg(target_os = "linux")]
-            cmds::write_pending_copy(w.app_handle());
-        }
+        tauri::WindowEvent::Focused(true) => reannounce(w.app_handle()),
         tauri::WindowEvent::Destroyed => main_window_destroyed(w.app_handle()),
         _ => {}
     }

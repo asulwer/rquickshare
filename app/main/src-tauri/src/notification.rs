@@ -209,7 +209,7 @@ pub fn send_text_notification(
                                 error!("Couldn't open the received link: {e}");
                             }
                         }
-                        Some("copy") => cmds::copy_when_focused(&capp_handle, text),
+                        Some("copy") => cmds::copy_from_notification(&capp_handle, text),
                         _ => (),
                     }
                 });
