@@ -13,8 +13,6 @@ use tauri::Manager;
 use tauri_plugin_notification::NotificationExt;
 
 #[cfg(target_os = "linux")]
-use tauri_plugin_clipboard_manager::ClipboardExt;
-#[cfg(target_os = "linux")]
 use tauri_plugin_opener::OpenerExt;
 
 #[cfg(target_os = "linux")]
@@ -220,11 +218,7 @@ pub fn send_text_notification(
                                 error!("Couldn't open the received link: {e}");
                             }
                         }
-                        Some("copy") => {
-                            if let Err(e) = capp_handle.clipboard().write_text(text) {
-                                error!("Couldn't copy the received text: {e}");
-                            }
-                        }
+                        Some("copy") => cmds::copy_from_notification(&capp_handle, text),
                         _ => (),
                     }
                 });

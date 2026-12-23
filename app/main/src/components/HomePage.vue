@@ -207,7 +207,6 @@ import { getStore } from "@tauri-apps/plugin-store";
 import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { open as tauriDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl as openExternalUrl } from '@tauri-apps/plugin-opener';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
 import { ChannelMessage } from '@martichou/core_lib/bindings/ChannelMessage';
 import { ChannelAction } from '@martichou/core_lib/bindings/ChannelAction';
@@ -521,9 +520,33 @@ export default {
 				await this.startDiscovery();
 				this.toastStore.addToast("Clipboard text staged to send - pick a device", ToastType.Success);
 			};
-			this.unlisten.push(await getCurrentWindow().onFocusChanged(async ({ payload: focused }) => {
-				if (focused) await stageClipboard();
+
+			// Text the app copied itself counts as seen, so auto-stage doesn't
+			// send a received text straight back out.
+			this.unlisten.push(await listen<string>('clipboard_written', (event) => {
+				this.lastClipboard = event.payload;
 			}));
+
+			// A notification's Copy that couldn't write without the window's
+			// focus (GNOME on Wayland) waits for it here, then shows the
+			// "Copied to clipboard" toast so it isn't silent.
+			const writePendingCopy = async () => {
+				const text = await invoke<string | null>('take_pending_copy').catch((e) => {
+					console.error('[rqs] could not get the text to copy:', e);
+					return null;
+				});
+				if (text) await this.writeToClipboard(text);
+			};
+
+			this.unlisten.push(await getCurrentWindow().onFocusChanged(async ({ payload: focused }) => {
+				if (!focused) return;
+				await writePendingCopy();
+				await stageClipboard();
+			}));
+			// The window the notification opened may have got focus before the
+			// listener above was attached. Without focus the write would fail,
+			// so leave the text for the focus event then.
+			if (await getCurrentWindow().isFocused()) await writePendingCopy();
 
 			await this.getLatestVersion(this);
 		});
@@ -603,7 +626,7 @@ export default {
 		},
 		writeToClipboard: async function(text: string) {
 			try {
-				await writeText(text);
+				await invoke('write_clipboard_text', { text });
 				this.toastStore.addToast("Copied to clipboard", ToastType.Success);
 			} catch (e) {
 				this.toastStore.addToast("Unknown error while copying text", ToastType.Error);

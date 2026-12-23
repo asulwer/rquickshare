@@ -27,10 +27,13 @@ tauri-plugin-notification = "2.8"
 tauri-plugin-single-instance = "2.5"
 tauri-plugin-store = "2.5"
 tauri-plugin-dialog = "2.8"
-tauri-plugin-clipboard-manager = "2.5"
 time = { version = "0.3.55", features = ["formatting"] }
 tokio = { version = "1.54", features = ["macros", "rt", "rt-multi-thread", "net", "sync", "time", "io-util"] }
 tauri-plugin-opener = "2.7"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# Linux reads and writes the clipboard through GTK instead (cmds/clipboard.rs).
+tauri-plugin-clipboard-manager = "2.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
