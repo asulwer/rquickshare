@@ -88,48 +88,89 @@ fn received_files(id: &str, state: &AppState) -> Result<Vec<PathBuf>, String> {
         .ok_or_else(|| format!("no received files for transfer {id}"))
 }
 
+/// Shows received files, selected, in the file manager. Inside a Flatpak that
+/// goes through a portal, which works without access to the file manager
+/// itself. The opener plugin has a fallback to the same portal, but it calls it
+/// by the wrong name.
+async fn reveal(files: &[PathBuf], app: &AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if super::is_flatpak() {
+        return portal::reveal(files).await;
+    }
+
+    app.opener()
+        .reveal_items_in_dir(files)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+mod portal {
+    use std::{fs::File, path::PathBuf};
+
+    use ashpd::desktop::{open_uri::OpenDirectoryRequest, ResponseError};
+
+    /// The portal takes one file per call, and another call would replace the
+    /// selection or open a second window, depending on the file manager. So of
+    /// several files, which all share a folder, only the first is selected.
+    pub async fn reveal(files: &[PathBuf]) -> Result<(), String> {
+        let first = files.first().ok_or("no received files to show")?;
+        let file = File::open(first).map_err(|e| e.to_string())?;
+
+        shown(
+            OpenDirectoryRequest::default()
+                .send(&file)
+                .await
+                .and_then(|request| request.response()),
+        )
+    }
+
+    /// The desktop may ask which app to use. Closing that question isn't a
+    /// failure.
+    pub(super) fn shown(response: ashpd::Result<()>) -> Result<(), String> {
+        match response {
+            Ok(()) | Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 /// "Open" on a received transfer: the file itself when there is one, the
 /// folder when there are several, and the folder too for anything that
 /// would run. Returns "opened" or "revealed", so the front end can say which.
 #[tauri::command]
-pub fn open_received(
+pub async fn open_received(
     id: String,
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<&'static str, String> {
     let files = received_files(&id, &state)?;
-    let opener = app.opener();
 
     if let [file] = files.as_slice() {
         if is_runnable(file) {
             info!("open_received: {file:?} could run code, revealing it instead");
-            opener.reveal_item_in_dir(file).map_err(|e| e.to_string())?;
+            reveal(&files, &app).await?;
             return Ok("revealed");
         }
-        opener
+        app.opener()
             .open_path(file.to_string_lossy(), None::<&str>)
             .map_err(|e| e.to_string())?;
         return Ok("opened");
     }
 
-    opener
-        .reveal_items_in_dir(&files)
-        .map_err(|e| e.to_string())?;
+    reveal(&files, &app).await?;
     Ok("revealed")
 }
 
 /// "Open folder" on a received transfer: its files, selected in the file
 /// manager.
 #[tauri::command]
-pub fn reveal_received(
+pub async fn reveal_received(
     id: String,
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     let files = received_files(&id, &state)?;
-    app.opener()
-        .reveal_items_in_dir(&files)
-        .map_err(|e| e.to_string())
+    reveal(&files, &app).await
 }
 
 #[cfg(test)]
@@ -145,5 +186,16 @@ mod tests {
         assert!(!is_runnable(Path::new("photo.jpg")));
         assert!(!is_runnable(Path::new("notes.txt")));
         assert!(!is_runnable(Path::new("README")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_portal_failure_is_an_error() {
+        use ashpd::{desktop::ResponseError, Error};
+
+        assert!(portal::shown(Ok(())).is_ok());
+        assert!(portal::shown(Err(Error::Response(ResponseError::Cancelled))).is_ok());
+        assert!(portal::shown(Err(Error::Response(ResponseError::Other))).is_err());
+        assert!(portal::shown(Err(Error::NoResponse)).is_err());
     }
 }

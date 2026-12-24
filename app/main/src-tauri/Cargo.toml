@@ -45,11 +45,12 @@ notify-rust = "4.19.1"
 # Reads the clipboard (cmds/clipboard.rs). The same 0.18 that Tauri already
 # links, so Cargo.lock keeps a single gtk.
 gtk = "0.18"
-# Start at login (#119) and notifications inside a Flatpak, through the
-# Background and Notification portals.
+# Start at login (#119), notifications and showing received files in their
+# folder inside a Flatpak, through the Background, Notification and OpenURI
+# portals.
 # async-io, not the default tokio, so zbus keeps the runtime the rest of the
 # tree already uses.
-ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "background", "notification"] }
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "background", "notification", "open_uri"] }
 # Reads the Notification portal's stream of button clicks. ashpd already uses it.
 futures-util = { version = "0.3", default-features = false }
 
