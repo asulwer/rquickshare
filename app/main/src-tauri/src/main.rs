@@ -124,6 +124,9 @@ async fn main() -> Result<(), anyhow::Error> {
 
             debug!("Starting setup of RQuickShare app");
 
+            #[cfg(target_os = "linux")]
+            notification::init(app.app_handle());
+
             // Initialize default values for the store
             init_default(app.app_handle());
             store::reset_temporarily(app.app_handle());

@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
-use notify_rust::Notification;
+use ashpd::desktop::notification::{Button, Notification as PortalNotification};
+#[cfg(target_os = "linux")]
+use notify_rust::{Notification, NotificationHandle};
 use rqs_lib::TextPayloadType;
 #[cfg(target_os = "linux")]
 use rqs_lib::{
@@ -18,6 +20,9 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(target_os = "linux")]
 use crate::cmds;
 
+#[cfg(target_os = "linux")]
+mod portal;
+
 /// Longest slice of a received text shown in its notification body.
 const TEXT_PREVIEW_CHARS: usize = 200;
 
@@ -31,56 +36,146 @@ fn escape_markup(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// What a notification is about, and so what its buttons act on.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+enum Subject {
+    /// An incoming transfer waiting for an answer, by its id.
+    Request { id: String },
+    /// A device is sharing while this one is hidden.
+    Visibility,
+    /// A received text, and whether it's a link that may be opened.
+    Text { text: String, openable: bool },
+}
+
+#[cfg(target_os = "linux")]
+impl Subject {
+    /// Does what the clicked button says.
+    async fn answer(self, action: &str, app_handle: &AppHandle) {
+        match (self, action) {
+            (Self::Request { id }, "accept") => {
+                answer_request(id, ChannelAction::AcceptTransfer, app_handle);
+            }
+            (Self::Request { id }, "reject") => {
+                answer_request(id, ChannelAction::RejectTransfer, app_handle);
+            }
+            (Self::Visibility, "visible") => {
+                if let Err(e) =
+                    cmds::change_visibility(Visibility::Temporarily, app_handle.state()).await
+                {
+                    error!("Couldn't make the device visible: {e}");
+                }
+            }
+            (
+                Self::Text {
+                    text,
+                    openable: true,
+                },
+                "open",
+            ) => {
+                if let Err(e) = app_handle.opener().open_url(&text, None::<&str>) {
+                    error!("Couldn't open the received link: {e}");
+                }
+            }
+            (Self::Text { text, .. }, "copy") => cmds::copy_from_notification(app_handle, text),
+            _ => (),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn answer_request(id: String, action: ChannelAction, app_handle: &AppHandle) {
+    if let Err(e) = cmds::send_to_rs(
+        ChannelMessage {
+            id,
+            direction: ChannelDirection::FrontToLib,
+            action: Some(action),
+            ..Default::default()
+        },
+        app_handle.state(),
+    ) {
+        error!("Couldn't answer the transfer request: {e}");
+    }
+}
+
+/// Inside a Flatpak, sends notifications through the portal from here on.
+#[cfg(target_os = "linux")]
+pub fn init(app_handle: &AppHandle) {
+    if cmds::is_flatpak() {
+        app_handle.manage(portal::Notifier::start(app_handle));
+    }
+}
+
+/// Shows a notification: through the portal in a Flatpak, and otherwise
+/// straight on the notification server. The portal takes the body as plain
+/// text, but the server may render markup, so only there is it escaped.
+#[cfg(target_os = "linux")]
+fn show(
+    subject: Subject,
+    summary: &str,
+    body: &str,
+    buttons: &[(&str, &str)],
+    app_handle: &AppHandle,
+) {
+    if let Some(notifier) = app_handle.try_state::<portal::Notifier>() {
+        let notification = buttons.iter().fold(
+            PortalNotification::new(summary).body(body),
+            |notification, (action, label)| notification.button(Button::new(label, action)),
+        );
+        notifier.show(subject, notification);
+        return;
+    }
+
+    let mut notification = Notification::new();
+    notification
+        .summary(&escape_markup(summary))
+        .body(&escape_markup(body));
+    for (action, label) in buttons {
+        notification.action(action, label);
+    }
+    if subject == Subject::Visibility {
+        // A fixed id, so a new one replaces the last instead of stacking.
+        notification.id(1919);
+    }
+    match notification.show() {
+        Ok(handle) => answer_when_clicked(handle, subject, app_handle.clone()),
+        Err(e) => error!("Couldn't show notification: {e}"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn answer_when_clicked(handle: NotificationHandle, subject: Subject, app_handle: AppHandle) {
+    debug!("showing notification {}", handle.id());
+    tokio::task::spawn(async move {
+        // wait_for_action blocks until the user clicks or the notification
+        // expires, so it can't sit on an async worker: a handful of pending
+        // requests would stall the runtime. It also takes a sync closure, which
+        // is why the action is carried back out rather than acted on in place.
+        let chosen = tokio::task::spawn_blocking(move || {
+            let mut chosen: Option<String> = None;
+            handle.wait_for_action(|action| chosen = Some(action.to_owned()));
+            chosen
+        })
+        .await;
+        debug!("wait_for_action returned {chosen:?}");
+
+        if let Ok(Some(action)) = chosen {
+            subject.answer(&action, &app_handle).await;
+        }
+    });
+}
+
 /// Asks about an incoming transfer. On Linux the notification carries Accept
 /// and Reject buttons, so it needs the transfer's id to answer for it.
 #[cfg(target_os = "linux")]
 pub fn send_request_notification(name: String, id: String, app_handle: &AppHandle) {
-    let body = format!("{} want to initiate a transfer", escape_markup(&name));
-
-    match Notification::new()
-        .summary("RQuickShare")
-        .body(&body)
-        .action("accept", "Accept")
-        .action("reject", "Reject")
-        .show()
-    {
-        Ok(n) => {
-            debug!("send_request_notification: showing notification {}", n.id());
-            let capp_handle = app_handle.clone();
-            tokio::task::spawn(async move {
-                // wait_for_action blocks until the user clicks or the
-                // notification expires, so it can't sit on an async worker:
-                // a handful of pending requests would stall the runtime.
-                let chosen = tokio::task::spawn_blocking(move || {
-                    let mut chosen: Option<String> = None;
-                    n.wait_for_action(|action| chosen = Some(action.to_owned()));
-                    chosen
-                })
-                .await;
-                debug!("send_request_notification: wait_for_action returned {chosen:?}");
-
-                let action = match chosen.ok().flatten().as_deref() {
-                    Some("accept") => ChannelAction::AcceptTransfer,
-                    Some("reject") => ChannelAction::RejectTransfer,
-                    _ => return,
-                };
-                if let Err(e) = cmds::send_to_rs(
-                    ChannelMessage {
-                        id,
-                        direction: ChannelDirection::FrontToLib,
-                        action: Some(action),
-                        ..Default::default()
-                    },
-                    capp_handle.state(),
-                ) {
-                    error!("Couldn't answer the transfer request: {e}");
-                }
-            });
-        }
-        Err(e) => {
-            error!("Couldn't show notification: {}", e);
-        }
-    }
+    show(
+        Subject::Request { id },
+        "RQuickShare",
+        &format!("{name} want to initiate a transfer"),
+        &[("accept", "Accept"), ("reject", "Reject")],
+        app_handle,
+    );
 }
 
 /// Elsewhere the notification plugin has no action buttons, so it only says
@@ -107,51 +202,13 @@ pub fn send_temporarily_notification(app_handle: &AppHandle) {
         .show();
 
     #[cfg(target_os = "linux")]
-    match Notification::new()
-        .summary(summary)
-        .body(
-            "You're hidden, so it can't see this computer. Become visible for 1 minute to receive?",
-        )
-        .action("visible", "Visible for 1 min")
-        .action("ignore", "Stay hidden")
-        .id(1919)
-        .show()
-    {
-        Ok(n) => {
-            debug!(
-                "send_temporarily_notification: showing notification {}",
-                n.id()
-            );
-            let capp_handle = app_handle.clone();
-            tokio::task::spawn(async move {
-                // wait_for_action blocks until the user clicks or the
-                // notification expires, so it can't sit on an async worker.
-                // It also takes a sync closure, which is why the action is
-                // carried back out rather than acted on in place.
-                let chosen = tokio::task::spawn_blocking(move || {
-                    let mut chosen: Option<String> = None;
-                    n.wait_for_action(|action| chosen = Some(action.to_owned()));
-                    chosen
-                })
-                .await;
-                debug!("send_temporarily_notification: wait_for_action returned {chosen:?}");
-
-                if let Ok(Some(action)) = chosen {
-                    if action == "visible" {
-                        if let Err(e) =
-                            cmds::change_visibility(Visibility::Temporarily, capp_handle.state())
-                                .await
-                        {
-                            error!("Couldn't make the device visible: {e}");
-                        }
-                    }
-                }
-            });
-        }
-        Err(e) => {
-            error!("Couldn't show notification: {}", e);
-        }
-    }
+    show(
+        Subject::Visibility,
+        summary,
+        "You're hidden, so it can't see this computer. Become visible for 1 minute to receive?",
+        &[("visible", "Visible for 1 min"), ("ignore", "Stay hidden")],
+        app_handle,
+    );
 }
 
 /// Tell the user a text/link share landed, with Copy (and Open, for links)
@@ -188,44 +245,17 @@ pub fn send_text_notification(
         let openable = matches!(text_type, TextPayloadType::Url)
             && (text.starts_with("https://") || text.starts_with("http://"));
 
-        let mut notification = Notification::new();
-        notification
-            .summary(&escape_markup(&summary))
-            .body(&escape_markup(&body));
-        if openable {
-            notification.action("open", "Open");
-        }
-        notification.action("copy", "Copy");
-
-        match notification.show() {
-            Ok(n) => {
-                debug!("send_text_notification: showing notification {}", n.id());
-                let capp_handle = app_handle.clone();
-                tokio::task::spawn(async move {
-                    // Same as send_temporarily_notification: wait_for_action
-                    // blocks, so keep it off the async workers.
-                    let chosen = tokio::task::spawn_blocking(move || {
-                        let mut chosen: Option<String> = None;
-                        n.wait_for_action(|action| chosen = Some(action.to_owned()));
-                        chosen
-                    })
-                    .await;
-                    debug!("send_text_notification: wait_for_action returned {chosen:?}");
-
-                    match chosen.ok().flatten().as_deref() {
-                        Some("open") if openable => {
-                            if let Err(e) = capp_handle.opener().open_url(&text, None::<&str>) {
-                                error!("Couldn't open the received link: {e}");
-                            }
-                        }
-                        Some("copy") => cmds::copy_from_notification(&capp_handle, text),
-                        _ => (),
-                    }
-                });
-            }
-            Err(e) => {
-                error!("Couldn't show notification: {}", e);
-            }
-        }
+        let buttons: &[(&str, &str)] = if openable {
+            &[("open", "Open"), ("copy", "Copy")]
+        } else {
+            &[("copy", "Copy")]
+        };
+        show(
+            Subject::Text { text, openable },
+            &summary,
+            &body,
+            buttons,
+            app_handle,
+        );
     }
 }
