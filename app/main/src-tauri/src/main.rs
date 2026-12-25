@@ -124,6 +124,9 @@ async fn main() -> Result<(), anyhow::Error> {
 
             debug!("Starting setup of RQuickShare app");
 
+            #[cfg(target_os = "linux")]
+            notification::init(app.app_handle());
+
             // Initialize default values for the store
             init_default(app.app_handle());
             store::reset_temporarily(app.app_handle());
@@ -268,6 +271,14 @@ fn spawn_receiver_tasks(app_handle: &AppHandle) {
             match rinfo {
                 Ok(info) => {
                     gate.saw_state(&info);
+                    #[cfg(target_os = "linux")]
+                    if info
+                        .state
+                        .as_ref()
+                        .is_some_and(|state| *state != State::WaitingForUserConsent)
+                    {
+                        notification::withdraw_request_notification(&info.id, &capp_handle);
+                    }
                     if info.state.as_ref().unwrap_or(&State::Initial)
                         == &State::WaitingForUserConsent
                     {
