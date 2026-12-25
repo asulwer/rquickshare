@@ -4,33 +4,61 @@
 //! can't read outside Downloads. The file transfer portal gives the app access
 //! to the dropped files themselves, so this asks for that as well.
 
-use std::{path::Path, sync::Mutex};
+use std::path::Path;
 
 #[cfg(target_os = "linux")]
 use tauri::{AppHandle, Manager};
+use tokio::sync::watch;
 
-/// What the portal shared for the latest drag over the window. Stays empty
-/// outside a Flatpak.
-#[derive(Default)]
-pub struct SharedFiles(Mutex<Vec<String>>);
+/// What the portal shared for the latest drag over the window, or `None` while
+/// it hasn't answered yet. Stays empty outside a Flatpak.
+pub struct SharedFiles(watch::Sender<Option<Vec<String>>>);
 
-#[cfg(target_os = "linux")]
+impl Default for SharedFiles {
+    fn default() -> Self {
+        Self(watch::Sender::new(Some(Vec::new())))
+    }
+}
+
 impl SharedFiles {
-    fn set(&self, files: Vec<String>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = files;
+    #[cfg(target_os = "linux")]
+    fn asked(&self) {
+        self.0.send_replace(None);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn answered(&self, files: Vec<String>) {
+        self.0.send_replace(Some(files));
+    }
+
+    /// Waits for the portal if it was asked: a quick drop gets here before its
+    /// answer does. GTK always reports one, with no files if the drag's source
+    /// or the portal fails.
+    async fn resolve(&self, paths: Vec<String>) -> Vec<String> {
+        let mut answer = self.0.subscribe();
+        let shared = match answer.wait_for(Option::is_some).await {
+            Ok(files) => files.clone().unwrap_or_default(),
+            Err(e) => {
+                error!("file_drop: no answer from the portal: {e}");
+                return paths;
+            }
+        };
+        if same_names(&paths, &shared) {
+            shared
+        } else {
+            paths
+        }
     }
 }
 
 /// The paths to send for a drop: the portal's when it shared these files, and
 /// otherwise the ones the drop came with.
 #[tauri::command]
-pub fn resolve_drop(paths: Vec<String>, shared: tauri::State<'_, SharedFiles>) -> Vec<String> {
-    let shared = std::mem::take(&mut *shared.0.lock().unwrap_or_else(|e| e.into_inner()));
-    if same_names(&paths, &shared) {
-        shared
-    } else {
-        paths
-    }
+pub async fn resolve_drop(
+    paths: Vec<String>,
+    shared: tauri::State<'_, SharedFiles>,
+) -> Result<Vec<String>, String> {
+    Ok(shared.resolve(paths).await)
 }
 
 /// The portal keeps file names, so different ones mean its reply was for
@@ -85,7 +113,20 @@ mod portal {
                 .map(|(path, _)| path.to_string_lossy().into_owned())
                 .collect();
             debug!("file_drop: the portal shared {} file(s)", files.len());
-            capp_handle.state::<SharedFiles>().set(files);
+            capp_handle.state::<SharedFiles>().answered(files);
+        });
+
+        // An Invisible keeps itself alive until it's destroyed, and the window
+        // is rebuilt each time it's reopened from the tray.
+        let creceiver = receiver.clone();
+        let capp_handle = app_handle.clone();
+        webview.connect_destroy(move |_| {
+            // SAFETY: only this function's closures use the widget. The webview
+            // that calls them is going away, and they own references, so the
+            // pointer stays valid.
+            unsafe { creceiver.destroy() };
+            // The answer can't arrive any more, so nothing should wait for it.
+            capp_handle.state::<SharedFiles>().answered(Vec::new());
         });
 
         // Motion repeats for as long as the drag is over the window, so ask on
@@ -95,12 +136,18 @@ mod portal {
         webview.connect_drag_leave(move |_, _, _| left.set(false));
         webview.connect_drag_motion(move |_, context, _, _, time| {
             if !asked.replace(true) {
-                app_handle.state::<SharedFiles>().set(Vec::new());
+                let shared = app_handle.state::<SharedFiles>();
                 let targets = context.list_targets();
                 let is_portal = |target: &&Atom| TARGETS.contains(&target.name().as_str());
                 match targets.iter().find(is_portal) {
-                    Some(target) => receiver.drag_get_data(context, target, time),
-                    None => debug!("file_drop: this drag doesn't offer the portal"),
+                    Some(target) => {
+                        shared.asked();
+                        receiver.drag_get_data(context, target, time);
+                    }
+                    None => {
+                        debug!("file_drop: this drag doesn't offer the portal");
+                        shared.answered(Vec::new());
+                    }
                 }
             }
             // Leaves the drag to wry and WebKit.
@@ -134,5 +181,30 @@ mod tests {
             &paths(&["/run/user/1000/doc/x/a.txt", "/run/user/1000/doc/y/c.txt"])
         ));
         assert!(!same_names(&dropped, &[]));
+    }
+
+    #[tokio::test]
+    async fn a_drop_without_the_portal_keeps_its_paths() {
+        let dropped = paths(&["/home/user/a.txt"]);
+
+        assert_eq!(
+            SharedFiles::default().resolve(dropped.clone()).await,
+            dropped
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_quick_drop_waits_for_the_portal() {
+        let shared = SharedFiles::default();
+        let from_portal = paths(&["/run/user/1000/doc/x/a.txt"]);
+        shared.asked();
+
+        // join! polls in order, so the drop is waiting before the answer comes.
+        let (files, ()) = tokio::join!(biased; shared.resolve(paths(&["/home/user/a.txt"])), async {
+            shared.answered(from_portal.clone());
+        });
+
+        assert_eq!(files, from_portal);
     }
 }
