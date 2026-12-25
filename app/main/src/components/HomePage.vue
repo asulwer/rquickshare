@@ -455,7 +455,8 @@ export default {
 						console.log("Dropped");
 						this.isDragHovering = false;
 						this.outboundPayload = {
-							Files: event.payload.paths
+							// The Flatpak can't read the plain paths everywhere.
+							Files: await invoke<string[]>('resolve_drop', { paths: event.payload.paths })
 						} as OutboundPayload;
 						await this.startDiscovery();
 					} else {
