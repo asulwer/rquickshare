@@ -36,4 +36,7 @@ pub struct TransferMetadata {
 
     pub total_bytes: u64,
     pub ack_bytes: u64,
+
+    /// Why the transfer failed, in words for the user, when we know.
+    pub error: Option<String>,
 }

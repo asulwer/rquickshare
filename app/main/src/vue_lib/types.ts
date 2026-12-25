@@ -18,6 +18,8 @@ export interface DisplayedItem {
 	text_payload?: string,
 	text_type?: string,
 	destination?: string,
+	// Why it failed, when the backend knows.
+	error?: string,
 	total_bytes?: number,
 	ack_bytes?: number,
 }
