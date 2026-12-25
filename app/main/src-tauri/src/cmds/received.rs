@@ -98,9 +98,28 @@ async fn reveal(files: &[PathBuf], app: &AppHandle) -> Result<(), String> {
         return portal::reveal(files).await;
     }
 
-    app.opener()
-        .reveal_items_in_dir(files)
-        .map_err(|e| e.to_string())
+    let files = files.to_vec();
+    on_main_thread(app, move |app| app.opener().reveal_items_in_dir(files)).await
+}
+
+/// Runs an opener plugin call on the main thread. On Windows the plugin
+/// initializes COM on its thread as single-threaded and leaves it that way,
+/// which must not happen to a tokio worker: the Bluetooth code uses WinRT there.
+async fn on_main_thread(
+    app: &AppHandle,
+    call: impl FnOnce(&AppHandle) -> Result<(), tauri_plugin_opener::Error> + Send + 'static,
+) -> Result<(), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let capp = app.clone();
+    app.run_on_main_thread(move || {
+        if tx.send(call(&capp).map_err(|e| e.to_string())).is_err() {
+            debug!("on_main_thread: nobody waits for the result any more");
+        }
+    })
+    .map_err(|e| format!("couldn't reach the main thread: {e}"))?;
+    // The sender only goes away unused if the main loop stopped first.
+    rx.await
+        .map_err(|e| format!("the main thread dropped the call: {e}"))?
 }
 
 #[cfg(target_os = "linux")]
@@ -151,9 +170,8 @@ pub async fn open_received(
             reveal(&files, &app).await?;
             return Ok("revealed");
         }
-        app.opener()
-            .open_path(file.to_string_lossy(), None::<&str>)
-            .map_err(|e| e.to_string())?;
+        let path = file.to_string_lossy().into_owned();
+        on_main_thread(&app, move |app| app.opener().open_path(path, None::<&str>)).await?;
         return Ok("opened");
     }
 
