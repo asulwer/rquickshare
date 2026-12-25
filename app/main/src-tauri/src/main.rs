@@ -26,6 +26,7 @@ use crate::store::{
 };
 
 mod cmds;
+mod file_drop;
 mod logger;
 mod notification;
 mod store;
@@ -68,6 +69,7 @@ async fn main() -> Result<(), anyhow::Error> {
     // Build and run Tauri app
     let builder = tauri::Builder::default()
         .manage(cmds::LaunchFiles::new(launch_files))
+        .manage(file_drop::SharedFiles::default())
         .plugin(tauri_plugin_store::Builder::new().build());
     // Linux reads and writes the clipboard through GTK (cmds/clipboard.rs).
     #[cfg(not(target_os = "linux"))]
@@ -111,6 +113,7 @@ async fn main() -> Result<(), anyhow::Error> {
             cmds::send_payload,
             cmds::send_to_rs,
             cmds::take_launch_files,
+            file_drop::resolve_drop,
             cmds::open_received,
             cmds::reveal_received,
             cmds::get_transfers,
@@ -569,7 +572,11 @@ fn create_main_window(app_handle: &AppHandle) -> Option<tauri::WebviewWindow> {
         .find(|w| w.label == "main")?
         .clone();
     match tauri::WebviewWindowBuilder::from_config(app_handle, &config).and_then(|b| b.build()) {
-        Ok(w) => Some(w),
+        Ok(w) => {
+            #[cfg(target_os = "linux")]
+            file_drop::use_portal(&w);
+            Some(w)
+        }
         Err(e) => {
             error!("create_main_window: {e}");
             None
