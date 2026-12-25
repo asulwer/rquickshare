@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ashpd::desktop::notification::{Action, Notification, NotificationProxy};
+use ashpd::desktop::notification::{Notification, NotificationProxy};
 use futures_util::StreamExt;
 use tauri::AppHandle;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -15,7 +15,13 @@ use super::Subject;
 
 /// Hands notifications to the task that shows them. Managed by Tauri only
 /// inside a Flatpak, so its presence is what picks the portal.
-pub struct Notifier(UnboundedSender<(Subject, Notification)>);
+pub struct Notifier(UnboundedSender<Task>);
+
+enum Task {
+    Show(Subject, Box<Notification>),
+    /// Take back what was shown for this transfer's request.
+    WithdrawRequest(String),
+}
 
 impl Notifier {
     pub fn start(app_handle: &AppHandle) -> Self {
@@ -30,42 +36,62 @@ impl Notifier {
     }
 
     pub fn show(&self, subject: Subject, notification: Notification) {
-        if self.0.send((subject, notification)).is_err() {
+        if self
+            .0
+            .send(Task::Show(subject, Box::new(notification)))
+            .is_err()
+        {
             error!("Couldn't show notification: the portal task has stopped");
+        }
+    }
+
+    pub fn withdraw_request(&self, id: &str) {
+        if self.0.send(Task::WithdrawRequest(id.to_owned())).is_err() {
+            debug!("portal: no notification to withdraw, the portal task has stopped");
         }
     }
 }
 
 /// Shows notifications and answers their buttons. It listens before it shows
 /// the first one, so no click can be missed.
-async fn run(
-    mut receiver: UnboundedReceiver<(Subject, Notification)>,
-    app_handle: &AppHandle,
-) -> ashpd::Result<()> {
+async fn run(mut receiver: UnboundedReceiver<Task>, app_handle: &AppHandle) -> ashpd::Result<()> {
     let proxy = NotificationProxy::new().await?;
     let mut actions = pin!(proxy.receive_action_invoked().await?);
     let mut pending = Pending::new();
 
     loop {
         tokio::select! {
-            Some((subject, notification)) = receiver.recv() => {
-                let id = pending.add(subject);
-                debug!("portal: showing notification {id}");
-                if let Err(e) = proxy.add_notification(&id, notification).await {
-                    error!("Couldn't show notification: {e}");
-                    pending.take(&id);
+            Some(task) = receiver.recv() => match task {
+                Task::Show(subject, notification) => {
+                    let id = pending.add(subject);
+                    debug!("portal: showing notification {id}");
+                    if let Err(e) = proxy.add_notification(&id, *notification).await {
+                        error!("Couldn't show notification: {e}");
+                        pending.take(&id);
+                    }
+                }
+                Task::WithdrawRequest(transfer) => {
+                    for id in pending.take_requests(&transfer) {
+                        remove(&proxy, &id).await;
+                    }
+                }
+            },
+            Some(action) = actions.next() => {
+                debug!("portal: {} invoked on {}", action.name(), action.id());
+                if let Some(subject) = pending.take(action.id()) {
+                    subject.answer(action.name(), app_handle).await;
+                    remove(&proxy, action.id()).await;
                 }
             }
-            Some(action) = actions.next() => answer(&mut pending, &action, app_handle).await,
             else => return Ok(()),
         }
     }
 }
 
-async fn answer(pending: &mut Pending, action: &Action, app_handle: &AppHandle) {
-    debug!("portal: {} invoked on {}", action.name(), action.id());
-    if let Some(subject) = pending.take(action.id()) {
-        subject.answer(action.name(), app_handle).await;
+async fn remove(proxy: &NotificationProxy, id: &str) {
+    debug!("portal: removing notification {id}");
+    if let Err(e) = proxy.remove_notification(id).await {
+        error!("Couldn't remove notification: {e}");
     }
 }
 
@@ -110,6 +136,15 @@ impl Pending {
     fn take(&mut self, id: &str) -> Option<Subject> {
         self.subjects.remove(id)
     }
+
+    /// The ids shown for this transfer's request, which no longer need an
+    /// answer.
+    fn take_requests(&mut self, transfer: &str) -> Vec<String> {
+        self.subjects
+            .extract_if(|_, subject| matches!(subject, Subject::Request { id } if id == transfer))
+            .map(|(id, _)| id)
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +165,19 @@ mod tests {
         assert_eq!(pending.take(&second), Some(request("b")));
         assert_eq!(pending.take(&second), None);
         assert_eq!(pending.take(&first), Some(request("a")));
+    }
+
+    #[test]
+    fn withdrawing_a_request_leaves_the_others() {
+        let mut pending = Pending::new();
+        let ended = pending.add(request("a"));
+        let waiting = pending.add(request("b"));
+        pending.add(Subject::Visibility);
+
+        assert_eq!(pending.take_requests("a"), [ended]);
+        assert!(pending.take_requests("a").is_empty());
+        assert_eq!(pending.take(&waiting), Some(request("b")));
+        assert_eq!(pending.subjects.len(), 1);
     }
 
     #[test]

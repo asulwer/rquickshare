@@ -106,6 +106,15 @@ pub fn init(app_handle: &AppHandle) {
     }
 }
 
+/// Takes back a transfer's request once it's answered or over. Portal
+/// notifications stay in the desktop's list, so an old Accept would too.
+#[cfg(target_os = "linux")]
+pub fn withdraw_request_notification(id: &str, app_handle: &AppHandle) {
+    if let Some(notifier) = app_handle.try_state::<portal::Notifier>() {
+        notifier.withdraw_request(id);
+    }
+}
+
 /// Shows a notification: through the portal in a Flatpak, and otherwise
 /// straight on the notification server. The portal takes the body as plain
 /// text, but the server may render markup, so only there is it escaped.
