@@ -433,6 +433,52 @@ pub fn sanitize_file_name(name: &str) -> String {
     clean
 }
 
+/// Whether the app runs inside a Flatpak. Flatpak puts `/.flatpak-info` at the
+/// root of every sandbox and sets `FLATPAK_ID` for the app; either is enough.
+pub fn is_flatpak() -> bool {
+    #[cfg(target_os = "linux")]
+    return Path::new("/.flatpak-info").exists() || std::env::var_os("FLATPAK_ID").is_some();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Gets `dir` ready for received files, creating it if it's missing. Only the
+/// folder itself: a missing parent is more likely a drive that isn't connected.
+pub fn prepare_download_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if is_flatpak() {
+        check_outlives_sandbox(dir)?;
+    }
+
+    if dir.is_dir() {
+        return Ok(());
+    }
+    match std::fs::create_dir(dir) {
+        // Another transfer got there first.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        result => result,
+    }
+}
+
+/// Fails if files in `dir` would be gone once the app quits. A Flatpak's root,
+/// the home folder included, is a temporary filesystem; the folders it was
+/// given access to are mounted over it, so they are on another device.
+#[cfg(target_os = "linux")]
+fn check_outlives_sandbox(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let existing = match dir.parent() {
+        Some(parent) if !dir.exists() => parent,
+        _ => dir,
+    };
+    if std::fs::metadata(existing)?.dev() == std::fs::metadata("/")?.dev() {
+        return Err(std::io::Error::other(
+            "the Flatpak has no access to it, so the files would be lost when the app quits",
+        ));
+    }
+    Ok(())
+}
+
 /// Creates `name` in `dir` without touching anything already there, prefixing
 /// `1_`, `2_`, ... until a free name is found. `create_new` makes the check
 /// and the creation one step, so a file that appears while the user is
@@ -848,6 +894,35 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"keep me");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_download_folder_itself_is_created() {
+        let base = std::env::temp_dir().join(format!("rqs-prepare-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let dir = base.join("QuickShare");
+        prepare_download_dir(&dir).unwrap();
+        assert!(dir.is_dir());
+        prepare_download_dir(&dir).unwrap();
+
+        assert!(prepare_download_dir(&base.join("drive").join("QuickShare")).is_err());
+        assert!(!base.join("drive").exists());
+
+        let file = base.join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(prepare_download_dir(&file).is_err());
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_folder_on_the_sandboxs_own_filesystem_is_refused() {
+        assert!(check_outlives_sandbox(Path::new("/")).is_err());
+        assert!(check_outlives_sandbox(Path::new("/rqs-missing")).is_err());
+        // Always a mount of its own.
+        assert!(check_outlives_sandbox(Path::new("/proc")).is_ok());
     }
 
     #[test]

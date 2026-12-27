@@ -35,6 +35,7 @@ function computeDisplayedItems(vm: TauriVM): Array<DisplayedItem> {
 			transferType: el.rtype ?? undefined,
 			pin_code: el.meta?.pin_code ?? undefined,
 			destination: el.meta?.destination ?? undefined,
+			error: el.meta?.error ?? undefined,
 			files: el.meta?.files ?? undefined,
 			text_description: el.meta?.text_description ?? undefined,
 			text_payload: el.meta?.text_payload ?? undefined,

@@ -463,3 +463,75 @@ mod bytes_payload_buffers {
         assert!(buffer_bytes_chunk(&mut buffers, 1, 10, &chunk(5, b"x", false), MAX).is_err());
     }
 }
+
+/// Accepting files that can't be saved must say so on the card and turn the
+/// sender down, not drop the connection.
+#[tokio::test]
+async fn loopback_files_that_cant_be_saved_are_refused() {
+    use crate::channel::{ChannelAction, ChannelDirection, ChannelMessage};
+
+    // As when a drive isn't connected: the parent is missing too. The only
+    // test that saves to the download folder, so nothing else sees this.
+    let dir = std::env::temp_dir().join("rqs-no-such-drive").join("files");
+    *crate::CUSTOM_DOWNLOAD.write().unwrap() = Some(dir.clone());
+
+    let (client, server) = duplex(64 * 1024);
+    let in_tx = broadcast::channel(64).0;
+    let mut ir = InboundRequest::new(server, "inbound".to_owned(), in_tx.clone());
+    let mut or = OutboundRequest::new(
+        *b"abcd",
+        client,
+        "outbound".to_owned(),
+        broadcast::channel(64).0,
+        OutboundPayload::Files(vec![
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").to_owned()
+        ]),
+        RemoteDeviceInfo {
+            name: "peer".to_owned(),
+            device_type: DeviceType::Laptop,
+        },
+    );
+    or.send_connection_request()
+        .await
+        .expect("send_connection_request");
+    or.send_ukey2_client_init()
+        .await
+        .expect("send_ukey2_client_init");
+
+    let inbound = async move {
+        let mut accepted = false;
+        loop {
+            if !accepted && ir.state.state == State::WaitingForUserConsent {
+                accepted = true;
+                in_tx
+                    .send(ChannelMessage {
+                        id: "inbound".to_owned(),
+                        direction: ChannelDirection::FrontToLib,
+                        action: Some(ChannelAction::AcceptTransfer),
+                        ..Default::default()
+                    })
+                    .expect("accept");
+            }
+            if ir.handle().await.is_err() {
+                break ir;
+            }
+        }
+    };
+    let outbound = async move {
+        while or.handle().await.is_ok() {}
+        or
+    };
+    let (ir, or) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(inbound, outbound)
+    })
+    .await
+    .expect("transfer timed out");
+    *crate::CUSTOM_DOWNLOAD.write().unwrap() = None;
+
+    assert_eq!(ir.state.state, State::Disconnected);
+    assert_eq!(
+        ir.state.transfer_metadata.unwrap().error,
+        Some(format!("Can't save to {}", dir.display()))
+    );
+    assert_eq!(or.state.state, State::Rejected);
+}

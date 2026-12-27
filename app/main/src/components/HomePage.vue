@@ -179,8 +179,8 @@
 						</div>
 
 						<div v-else-if="item.state === 'Disconnected'">
-							<p class="mt-2">
-								Unexpected disconnection
+							<p class="mt-2 break-words">
+								{{ item.error ?? 'Unexpected disconnection' }}
 							</p>
 							<div class="flex flex-row justify-end gap-4 mt-1">
 								<p

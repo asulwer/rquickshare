@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::path::Path;
 use std::time::Duration;
 
 /// Write the entire buffer to `file` at the given byte `offset`, independent
@@ -66,8 +67,8 @@ use crate::securemessage::{
 use crate::sharing_nearby::{paired_key_result_frame, text_metadata};
 use crate::utils::{
     create_unique_file, decode_point, derive_d2d_keys, encode_point, gen_ecdsa_keypair, gen_random,
-    get_download_dir, sanitize_file_name, to_four_digit_string, D2DKeys, DeviceType,
-    RemoteDeviceInfo,
+    get_download_dir, prepare_download_dir, sanitize_file_name, to_four_digit_string, D2DKeys,
+    DeviceType, RemoteDeviceInfo,
 };
 use crate::{location_nearby_connections, sharing_nearby};
 
@@ -2216,22 +2217,63 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> InboundRequest<S> {
         return false;
     }
 
-    async fn accept_transfer(&mut self) -> Result<(), anyhow::Error> {
-        let ids: Vec<i64> = self.state.transferred_files.keys().cloned().collect();
+    /// Creates the files of this transfer in `dir`: all of them, or none.
+    fn create_files(&mut self, dir: &Path) -> std::io::Result<()> {
+        // A text has no files, and needs no folder.
+        if self.state.transferred_files.is_empty() {
+            return Ok(());
+        }
+        prepare_download_dir(dir)?;
 
-        let dir = get_download_dir();
-        for id in ids {
-            let mfi = self.state.transferred_files.get_mut(&id).unwrap();
+        let mut created = Vec::new();
+        for (id, mfi) in &self.state.transferred_files {
+            match create_unique_file(dir, &mfi.name) {
+                Ok((path, file)) => created.push((*id, path, file)),
+                Err(e) => {
+                    for (_, path, file) in created {
+                        // Windows only removes a file once it's closed.
+                        drop(file);
+                        if let Err(e) = std::fs::remove_file(&path) {
+                            warn!("Could not remove the empty {path:?}: {e}");
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
 
-            let (path, file) = create_unique_file(&dir, &mfi.name)?;
+        for (id, path, file) in created {
             info!("Created file: {path:?}");
             #[cfg(target_os = "windows")]
             crate::utils::mark_as_downloaded(&path);
-            if let Some(saved) = path.file_name() {
-                self.state.saved_files[mfi.saved_index] = saved.to_string_lossy().into_owned();
+            if let Some(mfi) = self.state.transferred_files.get_mut(&id) {
+                if let Some(saved) = path.file_name() {
+                    self.state.saved_files[mfi.saved_index] = saved.to_string_lossy().into_owned();
+                }
+                mfi.file_url = path;
+                mfi.file = Some(file);
             }
-            mfi.file_url = path;
-            mfi.file = Some(file);
+        }
+        Ok(())
+    }
+
+    async fn accept_transfer(&mut self) -> Result<(), anyhow::Error> {
+        let dir = get_download_dir();
+        if let Err(e) = self.create_files(&dir) {
+            error!("Can't save to {dir:?}: {e}");
+            self.update_state(
+                |s| {
+                    s.state = State::Disconnected;
+                    if let Some(meta) = s.transfer_metadata.as_mut() {
+                        meta.error = Some(format!("Can't save to {}", dir.display()));
+                    }
+                },
+                true,
+            )
+            .await;
+            // The protocol has no status for this, so the phone shows a decline.
+            self.reject_transfer(None).await?;
+            return Err(anyhow!(crate::errors::AppError::NotAnError));
         }
 
         let frame = sharing_nearby::Frame {
@@ -3013,6 +3055,36 @@ mod transfer_setup_tests {
     use tokio::sync::broadcast;
 
     use super::*;
+
+    /// Files are created all together: one that can't be leaves none behind.
+    #[tokio::test]
+    async fn a_file_that_cant_be_created_takes_the_others_with_it() {
+        let dir = std::env::temp_dir().join(format!("rqs-create-{}", std::process::id()));
+        // The last name is in a folder that doesn't exist.
+        let names = ["a.txt", "b.txt", "c.txt", "missing/d.txt"];
+
+        // A HashMap's order is random, so try enough of them for the bad name
+        // to come after good ones.
+        for _ in 0..32 {
+            let (_peer, ours) = duplex(1024);
+            let mut request =
+                InboundRequest::new(ours, "inbound".to_owned(), broadcast::channel(8).0);
+            for (i, name) in names.into_iter().enumerate() {
+                let info = InternalFileInfo {
+                    name: name.to_owned(),
+                    saved_index: i,
+                    ..Default::default()
+                };
+                request.state.transferred_files.insert(i as i64, info);
+                request.state.saved_files.push(name.to_owned());
+            }
+
+            assert!(request.create_files(&dir).is_err());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// A phone sends its own Response beside its Introduction, in either
     /// order. One that arrives first must not end the session.
