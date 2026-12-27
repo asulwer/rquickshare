@@ -68,7 +68,13 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let icon = app.default_window_icon().unwrap().clone();
 
-    let tray = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new();
+    #[cfg(target_os = "linux")]
+    let builder = match shared_icon_dir() {
+        Some(dir) => builder.temp_dir_path(dir),
+        None => builder,
+    };
+    let tray = builder
         .icon(icon)
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -92,6 +98,25 @@ pub fn build_tray(app: &App) -> tauri::Result<()> {
     let _ = tray.set_icon_as_template(true);
 
     Ok(())
+}
+
+/// Where to save the tray icon inside a Flatpak. The desktop is only told the
+/// file's path and loads it itself, and the usual `$XDG_RUNTIME_DIR/tray-icon`
+/// is private to the sandbox, so it finds nothing there. The app's own runtime
+/// folder has the same path on both sides. `None` keeps the usual folder.
+#[cfg(target_os = "linux")]
+fn shared_icon_dir() -> Option<std::path::PathBuf> {
+    if !crate::cmds::is_flatpak() {
+        return None;
+    }
+    let app_id = std::env::var_os("FLATPAK_ID")?;
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(
+        std::path::Path::new(&runtime_dir)
+            .join("app")
+            .join(app_id)
+            .join("tray-icon"),
+    )
 }
 
 /// Same effect as `cmds::change_visibility`, without awaiting the RQS lock from
