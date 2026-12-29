@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! BLE *client* side of the Nearby Weave socket, for sending to a phone whose
 //! WiFi is off.
 //!

@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::collections::HashSet;
 #[cfg(any(target_os = "linux", target_os = "windows"))]

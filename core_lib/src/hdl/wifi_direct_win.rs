@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Windows WiFi Direct group owner for the WIFI_DIRECT bandwidth-upgrade
 //! medium, using **device-name discovery** (`WIFI_DIRECT_WITH_DEVICE_NAME`).
 //!

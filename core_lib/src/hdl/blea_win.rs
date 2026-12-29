@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Windows implementation of the BLE advertiser.
 //!
 //! Mirrors the Linux (`bluer`) advertiser in `blea.rs`: it broadcasts the

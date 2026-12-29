@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 import { test, assert, describe } from 'vitest'
 import { checksForUpdates, displayVersion, isNewerVersion, isReleaseBuild } from '../../src/vue_lib/version'
 

@@ -67,4 +67,7 @@ issue first.
 ## License
 
 By contributing, you agree that your contribution is licensed under the
-[GNU General Public License v3.0](LICENSE), like the rest of the project.
+[GNU General Public License v3.0](LICENSE), like the rest of the project, with
+the [additional terms](ADDITIONAL-TERMS.md) that require modified versions to be
+marked as unofficial. Start a new source file with the same comment about those
+terms that the existing ones have.

@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Builder for the Quick Share / Nearby Connections BLE *receiver*
 //! advertisement (issue #425), so a phone doing BLE-only discovery lists this
 //! machine as a target.

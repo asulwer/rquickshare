@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! AES-256-CBC with PKCS7 padding, hardware-accelerated.
 //!
 //! Replaces the software `libaes`, which profiling showed spending ~80% of the

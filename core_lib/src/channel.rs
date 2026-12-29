@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 

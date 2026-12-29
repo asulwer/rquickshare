@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;

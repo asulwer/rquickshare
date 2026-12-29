@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Join a peer's access point, for the WIFI_HOTSPOT bandwidth upgrade when we
 //! are the *sender*.
 //!

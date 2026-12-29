@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Read the ATT MTU that a BLE link actually negotiated.
 //!
 //! The Weave handshake asks us to state the largest packet we can receive, and

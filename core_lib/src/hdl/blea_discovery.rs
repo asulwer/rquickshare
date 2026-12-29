@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Discover phones that are advertising as Quick Share *receivers* over BLE, so
 //! we can send to one whose WiFi is off.
 //!

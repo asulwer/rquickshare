@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 extern crate prost_build;
 
 use std::ffi::OsStr;
