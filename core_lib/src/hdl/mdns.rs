@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

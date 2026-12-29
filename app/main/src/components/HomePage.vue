@@ -1,3 +1,5 @@
+<!-- Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md. -->
+
 <template>
 	<div class="flex flex-col w-full h-full bg-green-50 dark:bg-neutral-900 max-w-full max-h-full overflow-hidden">
 		<ToastNotification />

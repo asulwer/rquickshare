@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 #![cfg_attr(
     all(not(debug_assertions), target_os = "windows"),
     windows_subsystem = "windows"

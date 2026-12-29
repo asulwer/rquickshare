@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Windows soft-AP (Mobile Hotspot / tethering) for the WIFI_HOTSPOT bandwidth-
 //! upgrade medium. The Windows tethering platform was proven end-to-end against
 //! a Pixel 10 (phone joins the AP and reaches a TCP socket on the gateway).

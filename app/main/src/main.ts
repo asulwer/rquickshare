@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 

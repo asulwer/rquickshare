@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Reads length-prefixed frames off a transport in a task of its own.
 //!
 //! **Why this exists.** Both request handlers used to do:

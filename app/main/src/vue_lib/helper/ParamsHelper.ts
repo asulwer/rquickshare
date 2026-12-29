@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 import type { Store } from '@tauri-apps/plugin-store';
 import type { InvokeArgs } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';

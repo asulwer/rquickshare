@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Windows BLE *receiver* advertiser (issue #425).
 //!
 //! Advertises a **GATT service** under 0xFEF3 carrying the Nearby Connections

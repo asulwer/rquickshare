@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 // A release is versioned 1.26.298.42 (major, year, day of the year, build).
 // Cargo only takes three numbers, so the app itself reports 1.26.298+42; show
 // it the way the release and its installers spell it.

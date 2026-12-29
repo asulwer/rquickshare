@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Standalone proof-of-concept for the platform half of WiFi Direct support
 //! (see docs/wifi-direct.md).
 //!

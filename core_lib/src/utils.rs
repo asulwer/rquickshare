@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 

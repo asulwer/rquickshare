@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 #[cfg(target_os = "linux")]
 use ashpd::desktop::notification::{Button, Notification as PortalNotification};
 #[cfg(target_os = "linux")]

@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use rqs_lib::Visibility;

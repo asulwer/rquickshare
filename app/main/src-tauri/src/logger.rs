@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;

@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Loopback handshake tests: a real `OutboundRequest` driven against a real
 //! `InboundRequest` over an in-memory duplex pair, with no socket and no phone.
 //!

@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use qrcode::render::svg;
 use qrcode::QrCode;
 

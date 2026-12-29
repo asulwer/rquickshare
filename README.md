@@ -208,3 +208,8 @@ Contributing
 --------------------------
 
 Pull requests are welcome. For major changes, please open an issue first to discuss what you would like to change. See [BUILD.md](BUILD.md) to get a development build running; pull requests must pass the checks in `.github/workflows/check.yml` (rustfmt, cargo test, lint, type-check).
+
+License
+--------------------------
+
+rquickshare is licensed under the [GNU General Public License v3.0](LICENSE), with [additional terms](ADDITIONAL-TERMS.md) for part of the code. If you publish a modified version, say that it's unofficial and give it its own icon.

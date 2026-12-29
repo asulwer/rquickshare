@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;

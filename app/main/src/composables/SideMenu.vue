@@ -1,3 +1,5 @@
+<!-- Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md. -->
+
 <script setup lang="ts">
 import { TauriVM } from '../vue_lib/helper/ParamsHelper';
 import { PropType } from 'vue';

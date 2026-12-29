@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! QR-code sharing.
 //!
 //! A sender shows a QR code carrying an ECDSA public key. When a phone opens

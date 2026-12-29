@@ -1,3 +1,5 @@
+// Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md.
+
 //! Linux BLE receiver advertiser using BlueZ via `bluer`.
 //!
 //! Advertises a connectable GATT service under UUID 0xFEF3 (Copresence) carrying the

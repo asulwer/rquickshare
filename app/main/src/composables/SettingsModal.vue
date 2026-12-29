@@ -1,3 +1,5 @@
+<!-- Additional terms apply to parts of this file: see ADDITIONAL-TERMS.md. -->
+
 <script setup lang="ts">
 import { loggingLevels, utils } from '../vue_lib';
 import { PropType, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
